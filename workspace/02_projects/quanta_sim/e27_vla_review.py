@@ -121,7 +121,9 @@ def review_wallx_pregrasp(
         "gripper_delta_api": limits.max_gripper_delta_api,
     }
     if not all(np.isfinite(value) for value in metrics.values()):
-        return ApproachReview(("nonfinite_path_metrics",), metrics)
+        return ApproachReview(("nonfinite_path_metrics",), {
+            name: value for name, value in metrics.items() if np.isfinite(value)
+        })
     reasons = [name for name, upper in thresholds.items() if metrics[name] > upper]
     if any(np.any(np.abs(np.diff(path.rotation_rpy, axis=0)) >= np.pi) for path in paths.values()):
         reasons.append("rpy_branch_boundary")
@@ -146,6 +148,9 @@ def review_logged_preview(record, *, session_id, observation_version, **options)
             or type(observation_version) is not int
             or observation_version < 1 or record.get("observation_version") != observation_version):
         raise ValueError("need a logged preview bound to the specified EX001 observation")
-    request = {"embodiment": record.get("embodiment"), "observation": {"state": record["state"]}}
+    request = {"embodiment": record.get("embodiment"), "observation": {
+        "state": record["state"], "extra_state": record.get("extra_state") or {},
+        "session_id": session_id, "state_version": observation_version,
+    }}
     reply = {"embodiment": record.get("embodiment"), "actions": record["candidate_actions"]}
     return review_wallx_pregrasp(request, reply, **options)
