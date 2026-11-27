@@ -10,6 +10,7 @@ from math import isfinite
 
 from e27_offline import ReleaseFrame, may_resume, plan_trial_lift, plan_turn, release_evidence
 from e27_thread_evidence import ThreadFrame, TurnAssessment, assess_thread_turn
+from e27_transfer import HeldBulb, TransferLimits, TrayInterior, plan_transfer_step
 
 
 class Step(StrEnum):
@@ -216,6 +217,32 @@ class E27Workflow:
         if ticket.step == Step.TRIAL_LIFT:
             return plan_trial_lift(request, **geometry)
         raise ValueError("this step does not have an offline contact planner")
+
+    def preview_transfer(
+        self, ticket: Ticket, request, *, capture_id: str, held: HeldBulb, tray: TrayInterior, limits: TransferLimits,
+    ):
+        """Preview one carry segment for the already verified, released target."""
+        self._require_ticket(ticket)
+        target = self.observation.target
+        if (ticket.step != Step.TRANSFER or capture_id != ticket.start_capture_id
+                or held.bulb_id != target.bulb_id or tray.tray_id != target.tray_id
+                or "fully_out" not in self.evidence):
+            raise ValueError("transfer needs the released target, locked tray and exact starting capture")
+        return plan_transfer_step(request, held=held, tray=tray, limits=limits)
+
+    def observe_transfer_segment(self, ticket: Ticket, newer: Observation):
+        """Rebind the next carry segment without claiming the tray supports the bulb."""
+        self._require_ticket(ticket)
+        self._fresh(newer)
+        if ticket.step != Step.TRANSFER:
+            raise ValueError("the pending action is not a transfer segment")
+        if HAZARDS.intersection(newer.facts):
+            return self.finish(ticket, newer)
+        if not {Fact.HELD, Fact.STOPPED} <= newer.facts:
+            raise ValueError("the stopped arm and retained bulb must be observed before continuing transfer")
+        self.pending = None
+        self._accept(newer)
+        return "observed_transfer_segment"
 
     def _finish(self, step, newer):
         self.last_step = step

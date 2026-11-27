@@ -8,6 +8,7 @@ from e27_offline import ReleaseFrame, TurnLimits
 from e27_thread_evidence import BulbMarker
 from e27_workflow import E27Workflow, Fact, Observation, PAUSE_FACTS, ProbeLimits, Step, score_a_case, select_target
 from test_e27_thread_evidence import LIMITS as TURN_EVIDENCE_LIMITS, frame as thread_frame
+from test_e27_transfer import HELD as CARRIED_BULB, LIMITS as CARRY_LIMITS, TRAY as CARRY_TRAY, request as carry_request
 
 
 SEATED = {Fact.SUPPORTED_BY_SOCKET, Fact.THREAD_ENGAGED}
@@ -214,6 +215,29 @@ class WorkflowTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "verify_placement"):
             self.place(episode, stable=False)
         self.assertNotIn("in_tray_stable", episode.evidence)
+
+    def test_transfer_replans_from_fresh_capture_and_requires_support_before_open(self):
+        episode = self.engaged_episode(self.new_episode())
+        self.probe(episode)
+        start = episode.observation
+        ticket = episode.begin(Step.TRANSFER, version=start.version)
+        candidate = episode.preview_transfer(ticket, carry_request(), capture_id=start.capture_id,
+                                             held=CARRIED_BULB, tray=CARRY_TRAY, limits=CARRY_LIMITS)
+        self.assertEqual(candidate.stage, "raise_for_transfer")
+        with self.assertRaisesRegex(ValueError, "locked tray"):
+            episode.preview_transfer(ticket, carry_request(), capture_id=start.capture_id,
+                                     held=CARRIED_BULB, tray=replace(CARRY_TRAY, tray_id="wrong"), limits=CARRY_LIMITS)
+        fresh = observation(start.target, start.version + 1, Fact.HELD, Fact.STOPPED)
+        self.assertEqual(episode.observe_transfer_segment(ticket, fresh), "observed_transfer_segment")
+        self.assertEqual(episode.allowed_steps, (Step.TRANSFER,))
+        with self.assertRaisesRegex(ValueError, "cannot start"):
+            episode.begin(Step.OPEN_AT_TRAY, version=fresh.version)
+        reacquired = episode.begin(Step.TRANSFER, version=fresh.version)
+        with self.assertRaisesRegex(ValueError, "exact starting capture"):
+            episode.preview_transfer(reacquired, carry_request(), capture_id=start.capture_id,
+                                     held=CARRIED_BULB, tray=CARRY_TRAY, limits=CARRY_LIMITS)
+        with self.assertRaisesRegex(ValueError, "retained bulb"):
+            episode.observe_transfer_segment(reacquired, observation(start.target, fresh.version + 1, Fact.STOPPED))
 
     def test_moved_lookalike_cannot_earn_points_after_it_is_returned(self):
         episode = self.engaged_episode(self.new_episode())
