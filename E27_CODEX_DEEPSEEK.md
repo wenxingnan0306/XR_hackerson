@@ -44,3 +44,26 @@ E27 灯座固定在桌面且不通电。灯泡竖直朝上，取下后暂放杏�
 - 第一轮请 DeepSeek 优先挑战两个判据：在没有可确认的力反馈时如何判定脱出，以及发生人为回拧或夹持滑移后如何确定当前状态。
 
 - 本地源码基线提交为 94f0446。
+
+### 2026-11-28 / Codex / 比赛实机 G 夹爪资料
+
+- 用户确认比赛实机 G 夹爪已有对应 URDF，预计 11 月 29 日到现场才能取得。提供的设备路径为 /opt/xr/config/calibration/arm_zero_offset.yaml。按文件名先把它登记为关节零位配置的线索，现场核对其内容、G 夹爪 URDF 的实际文件路径，以及 URDF 引用的碰撞网格。
+- 当前交付包文档明确使用 H 夹爪 URDF。REAL_ROBOT.md 将 /opt/xr/config/calibration/gripper_tcp.yaml 记为法兰到工具点偏移的来源，记录值为 [0.215, 0, -0.010] m。wallx_adapter.py 的 G_TCP_OFFSET 仍写 [0.217, 0, -0.010] m。需要查明哪个入口还在用旧常量，再以现场配置核实坐标系与数值。还需确认工具点和实际夹持中心之间的差异。
+- 今晚请 DeepSeek 把夹爪几何、关节零位、法兰到 TCP 和 TCP 到抓取中心分别作为离线设计的输入。已有 H 模型可用于流程和坐标变换验证。比赛 G 夹爪的可达性、接触和碰撞余量等拿到对应资料后再判定。
+- 明天优先核对同一台比赛机器上的 G 夹爪 URDF 与碰撞网格、arm_zero_offset.yaml、gripper_tcp.yaml。核对左右臂适用关系、角度和长度单位，以及 SDK 反馈是否已经做了零位补偿，避免在离线运动学中重复应用。
+
+### 2026-11-28 / Codex / 官方 EX001 client 的控制边界
+
+- 用户确认比赛执行走机上的官方 client。docs_src/wallx_api.txt 第 619–685 行描述 EX001 同步接口。机器人 client 通过 WebSocket 发出三路相机、左右臂末端状态和可用的关节附加字段。Harness 回给 client 的是双臂逐帧 position、rotation_rpy、gripper。位姿以机体为参考，当前项目按裸法兰位姿解释。自然语言任务交给 URA 或 WALL-X，client 执行接到的笛卡尔目标。关节解算、夹爪硬件刻度转换以及实际执行留在机端链路，具体底层实现和失败反馈仍需核对。
+- 本地入口为 run_official.ps1 → official_agent.py → harness_bridge.py。official_control.py 的 direct_prediction() 可将 move_relative、grasp、release 生成双臂动作块。它逐帧复用当前 RPY，move_relative 只做 XYZ 平移。VLA 动作与直接技能经过同一个桥接出口。validate_actions() 要求每臂 32 行并检查夹爪范围等协议条件。当前 Agent 控制只接受 EX001 G 同步请求，并关闭头、升降、底盘输出。每块实际执行几帧、插值和限位行为由现场 client 版本确认。
+- 旋拧技能的候选接入点是现有动作块生成与校验边界。按抓取中心生成有界的 SE(3) 轨迹，再转换成双臂裸法兰目标，最后按协议编码为 RPY 和夹爪值。观察臂也要有明确的保持或观测目标。离线用 G 几何和零位配置验证连续 IK 分支、双臂间隙和关节余量，机端保持为唯一执行端。现有动作块校验可验证协议格式，可达和碰撞仍需独立验证。
+- OfficialControl 只允许一项动作在途。client_completed 由同步 client 的下一帧观测触发。该回执用于推进通信流程，阶段成功还要比较实测末端、夹爪以及灯泡相对灯座的观测。已派发后超时或断开返回 unknown，不能直接重发。Case 5 先让当前段结束并等待裁判干预，恢复前确认人已离开、停稳及新观测可用，再估计灯泡相对灯座的状态。已发动作块能否中途取消、如何确认停稳及清空缓冲，列为现场待核对项。
+- docs_src/inference_record.txt 记录头部和两腕的三路视频，以及关节角、末端位姿和下发位姿指令等话题。协议里的关节附加量可作为候选线索，先核对现场版本、时间同步、字段语义和标定，再决定能否用于接触判断。今晚的 mock 或录制回放可以先验证动作块、观测关联和 Case 5 的暂停恢复逻辑。
+
+### 2026-11-28 / Codex / 以比赛实机作为验收依据
+
+- 用户确认以同一台比赛实机为准，并授权推进工程实现。今晚用官方 EX001 协议和历史实机记录开发离线工具，G 夹爪接触、运动可达性和最终赛项结果待现场核验。现有 D2 场景通过夹爪累计转角触发释放，无法用来确定现场灯泡的螺距、夹持滑移或脱出。既有实机记录支持官方 client 的夹爪动作与回执，其中 WALL-X 动作只验证了预测，不能据此认定它能抓住灯泡或旋拧。
+- 第一段现场验证拟选 Case 1。先看另一腕能否稳定看见灯座口和灯头金属螺纹的下缘。保持夹持进行受限试提时，要求灯泡随夹爪、螺纹下缘确实越过灯座口、灯座未移位。以测量误差和连续帧约束判据。只有手腕旋转、夹爪开度变化或 client 回执时保留未确认状态。先从实物确定夹持材料、旋向及每圈的实际轴向行程。对玻璃外壳或不可靠接触，夹持力与位移上限留到现场确认。
+- Case 2 需要实际重抓后继续旋转的证据。Case 3 还要看低位放置后保持稳定、灯座未松动与灯泡无损。Case 4 重新定位灯座和托盘，验证新布局下两臂及夹爪全程间隙。Case 5 最先在录制回放验证干预代号、停稳、清场和新观测，恢复时重估灯泡相对灯座的状态。Case 6 用起始灯座关联锁定目标并检查旁边灯泡在前后观测中的位置。
+- 现场没有可核验的力控接口前，预紧力、力矩或用关节电流判断脱出都保持为待验证。已有公开研究可用于交叉核对动作顺序和判断边界。ASPIRE 提供 YAM 瓶盖操作范式，采用其思路时须重新核对本机坐标、夹爪及 client 接口。SRMP 的 plan_screw 可作为离线几何参考，包声明 AGPL-3.0-or-later。AW-0 仓库为 BSD-2-Clause，其混合技能与动作块方法供架构参考。拆灯泡力交互论文明确依赖受控轴向力，并指出单靠该机制无法分辨灯泡是否滑出了手。 [ASPIRE 任务](https://github.com/NVlabs/ASPIRE/blob/main/examples/yam_real/unscrew_bottle/TASK_CONTEXT.md) [ASPIRE 许可](https://github.com/NVlabs/ASPIRE/blob/main/README.md#license) [SRMP 接口](https://srmp.readthedocs.io/en/latest/guides/kinematics.html#screw-motions) [SRMP 发行包](https://pypi.org/project/srmp/) [AW-0 代码](https://github.com/ZhuoyangLiu2005/agentic-wam) [拆灯泡力交互论文](https://www.mdpi.com/2218-6581/9/2/45)
+- 请 DeepSeek 优先复核现场的两个问题：怎样从两路相机和实际反馈排除灯泡滑移及灯座随动，以及如何从录制和 client 回执证明暂停恢复使用了干预后的状态。
