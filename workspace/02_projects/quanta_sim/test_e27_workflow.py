@@ -5,7 +5,9 @@ import numpy as np
 from scipy.spatial.transform import Rotation
 
 from e27_offline import ReleaseFrame, TurnLimits
+from e27_thread_evidence import BulbMarker
 from e27_workflow import E27Workflow, Fact, Observation, PAUSE_FACTS, ProbeLimits, Step, score_a_case, select_target
+from test_e27_thread_evidence import LIMITS as TURN_EVIDENCE_LIMITS, frame as thread_frame
 
 
 SEATED = {Fact.SUPPORTED_BY_SOCKET, Fact.THREAD_ENGAGED}
@@ -146,6 +148,65 @@ class WorkflowTests(unittest.TestCase):
             episode.resume(observation(old.target, old.version + 2, *PAUSE_FACTS, Fact.RELOCALIZED),
                            interference_ended_at=old.version + 1, operator_resumed=False)
         self.assertEqual(score_a_case(5, {"fully_out", "in_tray_stable", "no_damage"})["score"], 5)
+
+    def test_axial_progress_permits_replanning_without_fabricating_first_turn_score(self):
+        episode = self.new_episode()
+        self.advance(episode, Step.ALIGN, SEATED | {Fact.ALIGNED})
+        self.advance(episode, Step.GRASP, SEATED | HOLD)
+        start = episode.observation
+        finish = observation(start.target, start.version + 1, *SEATED, *HOLD)
+        ticket = episode.begin(Step.TURN, version=start.version)
+        before, after = thread_frame(start.version), thread_frame(finish.version, position=0.0102)
+        result = episode.finish_observed_turn(ticket, finish, before, after, commanded_turn_rad=0.5,
+                                              loosening_direction=1, limits=TURN_EVIDENCE_LIMITS)
+        self.assertEqual(result.status, "axial_progress_only")
+        self.assertNotIn("first_turn", episode.evidence)
+        self.assertIn(Step.OPEN_FOR_REGRASP, episode.allowed_steps)
+        self.regrasp(episode)
+        self.assertNotIn("first_turn", episode.evidence)
+        self.assertIn("regrasp_and_continue", episode.evidence)
+        self.assertEqual(score_a_case(2, episode.evidence)["score"], 3)
+
+    def test_rotation_capture_cannot_use_an_older_turn_or_replay_wrong_direction(self):
+        episode = self.engaged_episode(self.new_episode())
+        self.regrasp(episode, intervene=True)
+        start = episode.observation
+        ticket = episode.begin(Step.TURN, version=start.version)
+        finish = observation(start.target, start.version + 1, *SEATED, *HOLD)
+        before = thread_frame(start.version, marker=BulbMarker("local-mark", 0, 0.02))
+        after = thread_frame(finish.version, position=0.0098, marker=BulbMarker("local-mark", -0.35, 0.02))
+        with self.assertRaisesRegex(ValueError, "pending step"):
+            episode.finish_observed_turn(ticket, finish, replace(before, sequence=2), after, commanded_turn_rad=0.5,
+                                         loosening_direction=1, limits=TURN_EVIDENCE_LIMITS)
+        result = episode.finish_observed_turn(ticket, finish, before, after, commanded_turn_rad=0.5,
+                                              loosening_direction=1, limits=TURN_EVIDENCE_LIMITS)
+        self.assertEqual(result.status, "wrong_direction")
+        self.assertTrue(episode.halted)
+
+    def test_contradictory_turn_holds_and_consistent_marker_can_prove_first_segment(self):
+        episode = self.new_episode()
+        self.advance(episode, Step.ALIGN, SEATED | {Fact.ALIGNED})
+        self.advance(episode, Step.GRASP, SEATED | HOLD)
+        start = episode.observation
+        ticket = episode.begin(Step.TURN, version=start.version)
+        before = thread_frame(start.version, marker=BulbMarker("print", 0, 0.01))
+        pose = BulbMarker("print", 0.4, 0.01)
+        first = observation(start.target, start.version + 1, *SEATED, *HOLD)
+        result = episode.finish_observed_turn(
+            ticket, first, before, thread_frame(first.version, marker=pose),
+            commanded_turn_rad=0.5, loosening_direction=1, limits=TURN_EVIDENCE_LIMITS,
+        )
+        self.assertEqual(result.status, "contradictory_axial_motion")
+        self.assertEqual(episode.pending, ticket)
+        self.assertEqual(episode.allowed_steps, ())
+
+        later = observation(start.target, start.version + 2, *SEATED, *HOLD)
+        result = episode.finish_observed_turn(
+            ticket, later, before, thread_frame(later.version, position=0.01023, marker=pose),
+            commanded_turn_rad=0.5, loosening_direction=1, limits=TURN_EVIDENCE_LIMITS,
+        )
+        self.assertEqual(result.status, "verified_rotation")
+        self.assertEqual(score_a_case(2, episode.evidence)["criteria"]["first_turn"], 2)
 
     def test_placement_must_stay_in_tray_after_opening(self):
         episode = self.engaged_episode(self.new_episode())

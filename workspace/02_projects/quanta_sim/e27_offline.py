@@ -146,7 +146,7 @@ def plan_turn(
     )
     if not all(np.isfinite(value) and value > 0 for value in bounds):
         raise ValueError("turn limits must be finite and positive")
-    if not np.isfinite(turn_rad) or not 0 < abs(turn_rad) <= min(pi, limits.max_turn_rad):
+    if not np.isfinite(turn_rad) or not 0 < abs(turn_rad) < pi or abs(turn_rad) > limits.max_turn_rad:
         raise ValueError("turn exceeds the segment angle bound")
     if loosening_direction not in (-1, 1) or turn_rad * loosening_direction <= 0:
         raise ValueError("turn does not match the verified loosening direction")

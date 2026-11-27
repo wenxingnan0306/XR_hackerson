@@ -9,6 +9,7 @@ from enum import StrEnum
 from math import isfinite
 
 from e27_offline import ReleaseFrame, may_resume, plan_trial_lift, plan_turn, release_evidence
+from e27_thread_evidence import ThreadFrame, TurnAssessment, assess_thread_turn
 
 
 class Step(StrEnum):
@@ -115,7 +116,7 @@ NEXT = {
 }
 BEFORE = {
     Step.GRASP: {Fact.ALIGNED, Fact.SUPPORTED_BY_SOCKET},
-    Step.TURN: {Fact.ALIGNED, Fact.HELD, Fact.SOCKET_STABLE},
+    Step.TURN: {Fact.ALIGNED, Fact.HELD, Fact.SOCKET_STABLE, Fact.THREAD_ENGAGED},
     Step.TRIAL_LIFT: {Fact.HELD, Fact.STOPPED, Fact.SOCKET_STABLE},
     Step.OPEN_FOR_REGRASP: {Fact.HELD, Fact.STOPPED, Fact.SUPPORTED_BY_SOCKET, Fact.THREAD_ENGAGED},
     Step.CLEAR_FINGERS: {Fact.GRIPPER_OPEN, Fact.SUPPORTED_BY_SOCKET, Fact.THREAD_ENGAGED},
@@ -154,6 +155,7 @@ class E27Workflow:
         self._captures = {initial.capture_id}
         self._moved_ids = set(initial.observed_moved_ids)
         self._regrabbed = False
+        self._observed_turn_segments = 0
         self._did_intervene = False
         self.evidence = set()
 
@@ -220,6 +222,36 @@ class E27Workflow:
         self.pending = None
         self._accept(newer)
 
+    def finish_observed_turn(
+        self, ticket: Ticket, newer: Observation, before: ThreadFrame, after: ThreadFrame, **turn_options,
+    ):
+        """Use independent video or measurement evidence for a pending turn."""
+        self._require_ticket(ticket)
+        self._fresh(newer)
+        if (ticket.step != Step.TURN
+                or (before.sequence, before.capture_id) != (ticket.start_version, ticket.start_capture_id)
+                or (after.sequence, after.capture_id) != (newer.version, newer.capture_id)
+                or (before.bulb_id, before.socket_id) != (newer.target.bulb_id, newer.target.socket_id)):
+            raise ValueError("turn evidence does not match the pending step and its locked scene")
+        if (Fact.THREAD_ENGAGED in newer.facts) != (after.thread_engaged is True):
+            raise ValueError("turn capture contradicts the current thread engagement evidence")
+        assessment = assess_thread_turn(before, after, **turn_options)
+        if HAZARDS.intersection(newer.facts):
+            return TurnAssessment(self.finish(ticket, newer))
+        if assessment.status in {"socket_moved", "grip_slipped", "wrong_direction"}:
+            self._accept(newer)
+            self.mark_unknown(ticket)
+        elif assessment.status in {"verified_rotation", "axial_progress_only"}:
+            if not AFTER[Step.TURN] <= newer.facts or Fact.STOPPED not in newer.facts:
+                raise ValueError("verify the socket, grip and stopped state before accepting turning evidence")
+            if assessment.status == "verified_rotation":
+                self.finish(ticket, newer, verified_loosening_rad=assessment.rotation_interval_rad[0])
+            else:
+                self.evidence.add("axial_thread_progress")
+                self._observed_turn_segments += 1
+                self._finish(Step.TURN, newer)
+        return assessment
+
     def finish(
         self, ticket: Ticket, newer: Observation, *, verified_loosening_rad=None,
         probe_frames: tuple[ReleaseFrame, ...] = (), probe_limits: ProbeLimits | None = None,
@@ -237,7 +269,9 @@ class E27Workflow:
         if step == Step.TURN:
             if verified_loosening_rad is None or not isfinite(verified_loosening_rad) or verified_loosening_rad <= 0:
                 raise ValueError("need observed loosening of the bulb relative to the socket")
-            self.evidence.add("first_turn")
+            if self._observed_turn_segments == 0:
+                self.evidence.add("first_turn")
+            self._observed_turn_segments += 1
             if self._regrabbed:
                 self.evidence.add("regrasp_and_continue")
             if self._did_intervene:
@@ -272,7 +306,7 @@ class E27Workflow:
             self.evidence.add("fully_out")
         elif step == Step.GRASP:
             self.evidence.add("grasp_secure")
-            self._regrabbed = "first_turn" in self.evidence
+            self._regrabbed = self._observed_turn_segments > 0
         elif step == Step.OPEN_AT_TRAY:
             self.evidence.add("in_tray")
         elif step == Step.VERIFY_PLACEMENT:
