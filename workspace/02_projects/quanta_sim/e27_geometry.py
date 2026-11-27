@@ -7,7 +7,7 @@ client interpolation and the as-built geometry need independent verification.
 import argparse
 import hashlib
 import json
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from itertools import combinations
 from math import ceil
 from pathlib import Path
@@ -17,8 +17,11 @@ import numpy as np
 from scipy.optimize import least_squares
 from scipy.spatial.transform import Rotation
 
+from e27_grasp import ContactBand, JawCalibration, generate_pregrasps, rank_pregrasps
+from e27_offline import SocketAxis
 from e27_urdf import compile_urdf_scene
-from e27_vla_review import ApproachLimits, SweptGeometry, review_logged_preview
+from e27_vla_review import ApproachLimits, SweptGeometry, logged_preview_inputs, review_wallx_pregrasp
+from e27_workflow import select_target
 
 
 @dataclass(frozen=True)
@@ -296,7 +299,44 @@ class PairedArmSweep:
         return self.inspect(request, paths).geometry
 
 
-def review_setup(setup_path: Path, log_path: Path, index: int):
+def _search_grasps(setup, request, reply, *, limits, swept_check):
+    search = setup["grasp_search"]
+    if (search["session_id"], search["observation_version"]) != (setup["session_id"], setup["observation_version"]):
+        raise ValueError("grasp scene uses a different EX001 observation")
+    target = select_target(
+        search["seated_pairs"], search["tray_id"], socket_hint=search.get("socket_hint"),
+        bulb_hint=search.get("bulb_hint"), protected_ids=search.get("protected_ids", ()),
+    )
+    candidates = generate_pregrasps(
+        target, SocketAxis(**search["socket_axis"]), ContactBand(**search["contact_band"]),
+        {name: JawCalibration(**calibration) for name, calibration in search["jaws"].items()},
+        azimuths_rad=search["azimuths_rad"], standoff_m=search["standoff_m"],
+        pad_clearance_m=search["pad_clearance_m"], max_coaxial_error_m=search["max_coaxial_error_m"],
+    )
+    ranked = rank_pregrasps(request, candidates, limits=limits, swept_check=swept_check)
+    screened = next((entry for entry in ranked if entry.review.accepted), None)
+    considered = [
+        {"grasp": asdict(entry.candidate), "accepted": entry.review.accepted, **asdict(entry.review)}
+        for entry in ranked
+    ]
+    if screened is None:
+        return {"accepted_model_path": False, "selected_grasp": None, "harness_candidates": considered,
+                "wallx_review": None, "reasons": ("no_eligible_pregrasp",)}
+    candidate = screened.candidate
+    try:
+        wallx = review_wallx_pregrasp(
+            request, reply, arm=candidate.arm, flange_goal_m=candidate.pregrasp_position_m,
+            flange_goal_rpy=candidate.rotation_rpy, limits=limits, swept_check=swept_check,
+        )
+    except (TypeError, ValueError, KeyError) as error:
+        wallx_review = {"accepted": False, "reasons": ("invalid_wallx_candidate",), "error": str(error)}
+    else:
+        wallx_review = {"accepted": wallx.accepted, **asdict(wallx)}
+    return {"accepted_model_path": True, "selected_grasp": asdict(candidate), "harness_candidates": considered,
+            "wallx_review": wallx_review, "reasons": ()}
+
+
+def review_setup(setup_path: Path, log_path: Path, index: int, *, search_grasps=False):
     setup = json.loads(setup_path.read_text(encoding="utf-8"))
     if ("model_xml" in setup) == ("robot_urdf" in setup):
         raise ValueError("choose a prepared model_xml or an explicitly calibrated robot_urdf scene")
@@ -337,19 +377,27 @@ def review_setup(setup_path: Path, log_path: Path, index: int):
         checked = sweep.inspect(request, paths)
         return checked.geometry
 
-    review = review_logged_preview(
+    request, reply = logged_preview_inputs(
         selected[0], session_id=setup["session_id"], observation_version=setup["observation_version"],
-        arm=setup["arm"], flange_goal_m=setup["flange_goal_m"], flange_goal_rpy=setup["flange_goal_rpy"],
-        limits=ApproachLimits(**setup["approach_limits"]), swept_check=collect,
     )
+    limits = ApproachLimits(**setup["approach_limits"])
+    if search_grasps:
+        details = _search_grasps(setup, request, reply, limits=limits, swept_check=sweep)
+    else:
+        review = review_wallx_pregrasp(
+            request, reply, arm=setup["arm"], flange_goal_m=setup["flange_goal_m"],
+            flange_goal_rpy=setup["flange_goal_rpy"], limits=limits, swept_check=collect,
+        )
+        details = {"accepted_model_path": review.accepted, **asdict(review),
+                   "geometry_reason": checked.reason if checked else None,
+                   "samples": checked.sample_count if checked else 0}
     compiled = np.empty(mujoco.mj_sizeModel(model), dtype=np.uint8)
     mujoco.mj_saveModel(model, None, compiled)
     return {
         "session_id": setup["session_id"], "observation_version": setup["observation_version"],
         "log_index": index, "model_xml_sha256": hashlib.sha256(model_path.read_bytes()).hexdigest(),
         "compiled_model_sha256": hashlib.sha256(compiled).hexdigest(), "mujoco_version": mujoco.__version__,
-        "accepted_model_path": review.accepted, "reasons": review.reasons, "metrics": review.metrics,
-        "geometry_reason": checked.reason if checked else None, "samples": checked.sample_count if checked else 0,
+        **details,
     }
 
 
@@ -358,9 +406,10 @@ def main():
     parser.add_argument("setup", type=Path, help="JSON describing the calibrated scene and captured state")
     parser.add_argument("calls", type=Path, help="recorded WALL-X calls.jsonl")
     parser.add_argument("--index", type=int, required=True, help="candidate's receipt/log index")
+    parser.add_argument("--search-grasps", action="store_true", help="rank top and side poses for the recorded scene")
     args = parser.parse_args()
     try:
-        result = review_setup(args.setup, args.calls, args.index)
+        result = review_setup(args.setup, args.calls, args.index, search_grasps=args.search_grasps)
     except (OSError, TypeError, ValueError, KeyError) as error:
         parser.error(str(error))
     print(json.dumps(result, ensure_ascii=False, allow_nan=False))

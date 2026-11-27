@@ -142,8 +142,8 @@ def review_wallx_pregrasp(
     return ApproachReview(tuple(reasons), metrics)
 
 
-def review_logged_preview(record, *, session_id, observation_version, **options) -> ApproachReview:
-    """Review the exact recorded prediction from the specified observation."""
+def logged_preview_inputs(record, *, session_id, observation_version):
+    """Recover the exact request state and action block stored for a preview."""
     if (record.get("kind") != "preview" or not session_id or record.get("session_id") != session_id
             or type(observation_version) is not int
             or observation_version < 1 or record.get("observation_version") != observation_version):
@@ -152,5 +152,10 @@ def review_logged_preview(record, *, session_id, observation_version, **options)
         "state": record["state"], "extra_state": record.get("extra_state") or {},
         "session_id": session_id, "state_version": observation_version,
     }}
-    reply = {"embodiment": record.get("embodiment"), "actions": record["candidate_actions"]}
+    reply = {"embodiment": record.get("embodiment"), "actions": record.get("candidate_actions")}
+    return request, reply
+
+
+def review_logged_preview(record, *, session_id, observation_version, **options) -> ApproachReview:
+    request, reply = logged_preview_inputs(record, session_id=session_id, observation_version=observation_version)
     return review_wallx_pregrasp(request, reply, **options)
