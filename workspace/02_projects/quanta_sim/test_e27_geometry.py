@@ -10,6 +10,7 @@ from scipy.spatial.transform import Rotation
 
 from e27_geometry import ArmBinding, PairedArmSweep, SweepLimits, review_setup
 from e27_vla_review import ApproachLimits, ArmPath, review_logged_preview
+from test_e27_urdf import FLANGES, OBSTACLES, URDF
 
 
 LIMITS = SweepLimits(0.00001, 0.00002, 0.8, 0.003, 0.0005, 0.3, 3000)
@@ -171,6 +172,13 @@ class GeometrySweepTests(unittest.TestCase):
             self.assertGreater(result["samples"], 33)
             with self.assertRaisesRegex(ValueError, "exactly one record"):
                 review_setup(root / "site.json", root / "calls.jsonl", 4)
+            setup.pop("model_xml")
+            setup.update(robot_urdf="fixture.urdf", flange_mounts=FLANGES, scene_obstacles=OBSTACLES,
+                         required_collision_links=["left_arm", "right_arm"])
+            (root / "site.json").write_text(json.dumps(setup), encoding="utf-8")
+            (root / "fixture.urdf").write_text(URDF, encoding="utf-8")
+            result = review_setup(root / "site.json", root / "calls.jsonl", 3)
+            self.assertTrue(result["accepted_model_path"], result)
 
 
 if __name__ == "__main__":

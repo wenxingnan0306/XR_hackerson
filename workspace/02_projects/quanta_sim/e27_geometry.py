@@ -17,6 +17,7 @@ import numpy as np
 from scipy.optimize import least_squares
 from scipy.spatial.transform import Rotation
 
+from e27_urdf import compile_urdf_scene
 from e27_vla_review import ApproachLimits, SweptGeometry, review_logged_preview
 
 
@@ -297,8 +298,17 @@ class PairedArmSweep:
 
 def review_setup(setup_path: Path, log_path: Path, index: int):
     setup = json.loads(setup_path.read_text(encoding="utf-8"))
-    model_path = setup_path.parent / setup["model_xml"]
-    model = mujoco.MjModel.from_xml_path(str(model_path))
+    if ("model_xml" in setup) == ("robot_urdf" in setup):
+        raise ValueError("choose a prepared model_xml or an explicitly calibrated robot_urdf scene")
+    if "robot_urdf" in setup:
+        model_path = setup_path.parent / setup["robot_urdf"]
+        model = compile_urdf_scene(
+            model_path, flange_mounts=setup["flange_mounts"], scene_obstacles=setup["scene_obstacles"],
+            required_collision_links=setup["required_collision_links"], package_roots=setup.get("package_roots"),
+        )
+    else:
+        model_path = setup_path.parent / setup["model_xml"]
+        model = mujoco.MjModel.from_xml_path(str(model_path))
     arms = {name: ArmBinding(**binding) for name, binding in setup["arms"].items()}
     moving = {joint for arm in arms.values() for joint in arm.joints}
     model_joints = {mujoco.mj_id2name(model, mujoco.mjtObj.mjOBJ_JOINT, n) for n in range(model.njnt)}
