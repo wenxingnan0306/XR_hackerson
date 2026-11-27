@@ -78,11 +78,20 @@ and release for small gripper changes. Use vla_act for a single language-guided
 manipulation that needs visual grounding. Use one action at a time and verify
 it with a fresh observation. A controller receipt is not task success.
 For a threaded-bulb task, first read quanta_real/e27-threaded-release/SKILL.md.
+Use preview_vla with the version of the injected EX001 observation to record a
+proposed WALL-X block without executing it.
 Check the available capabilities before issuing any contact motion for that task.
 If execution is unknown or the path is obstructed, stop the task and report it.
 Every turn must end with a tool call; plain text alone does not end the episode.
 When the task is done or cannot continue, call finish with an honest status.
 Only use the provided robot and skill tools.
+"""
+
+SYSTEM_OFFICIAL_PREVIEW = """This EX001 session is prediction-only. Use the
+version printed with the injected EX001 camera observation for each preview_vla
+request. Compare proposed short task instructions from the same observation.
+Report which inputs and predictions were recorded. Finish with an observation
+or review result. The session cannot run physical robot actions.
 """
 
 VLA_HELP = """
@@ -117,8 +126,14 @@ def _spec(name: str, system: str):
 
         official_motion = ToolModule("official_ex001", lambda session: session.own(OfficialTools(session.episode)),
             {item.name: ToolExecutionPolicy(resource_key="episode", return_mode="immediate",
-                                           concurrency="exclusive", mutates_world=True) for item in TOOLS})
+                                           concurrency="exclusive", mutates_world=item.name != "preview_vla")
+             for item in TOOLS})
         profiles["official"] = (SKILLS_MODULE, SCENE_MODULE, official_motion, EPISODE_MODULE)
+        preview_module = ToolModule("official_ex001", lambda session: session.own(
+            OfficialTools(session.episode, names=("preview_vla",))),
+            {"preview_vla": ToolExecutionPolicy(resource_key="episode", return_mode="immediate",
+                                                 concurrency="exclusive", mutates_world=False)})
+        profiles["official_preview"] = (SKILLS_MODULE, SCENE_MODULE, preview_module, EPISODE_MODULE)
         gripper_tools = ("vla_act", "set_grippers")
         gripper_module = ToolModule("official_ex001", lambda session: session.own(
             OfficialTools(session.episode, names=gripper_tools)),
@@ -142,6 +157,8 @@ def _spec(name: str, system: str):
                 "Use only the provided tools. Keep both arms stationary throughout.")
         elif context.tool_profile == "official":
             selected_system = SYSTEM_OFFICIAL
+        elif context.tool_profile == "official_preview":
+            selected_system = SYSTEM_OFFICIAL_PREVIEW
         elif name == "quanta_real" and read_only:
             selected_system = SYSTEM_REAL_READ_ONLY
         result = Prompt(user=context.task or (episode.instruction if episode else ""),

@@ -119,7 +119,7 @@ def run(args, credentials):
     if not model:
         raise ValueError("A planner model name is required")
 
-    control = OfficialControl(gripper_cycle=args.gripper_cycle, idle_timeout=75)
+    control = OfficialControl(gripper_cycle=args.gripper_cycle, preview_only=args.preview_only, idle_timeout=75)
     args.control_directory.mkdir(parents=True, exist_ok=True)
     stop_live = Event()
     Thread(target=publish_live, args=(control, args.control_directory, stop_live),
@@ -149,7 +149,11 @@ def run(args, credentials):
                     upstream=args.planner_base_url.rstrip("/") + "/responses"))
                 planner.start_background()
                 stack.callback(planner.stop)
-                profile = "official_gripper_cycle" if args.gripper_cycle else "official"
+                profile = "official"
+                if args.gripper_cycle:
+                    profile = "official_gripper_cycle"
+                elif args.preview_only:
+                    profile = "official_preview"
                 config = SessionConfig(integration="quanta_real", env_url=env_url,
                     instruction=task, tool_profile=profile, no_sam3=True, skill_writing=args.skill_writing,
                     episode_timeout_s=480, tool_return_mode="immediate", output_dir=args.output,
@@ -191,7 +195,9 @@ def main():
     parser.add_argument("--port", type=int, default=8001)
     parser.add_argument("--monitor-port", type=int, default=8776)
     parser.add_argument("--client-timeout", type=float, default=90)
-    parser.add_argument("--gripper-cycle", action="store_true")
+    execution = parser.add_mutually_exclusive_group()
+    execution.add_argument("--gripper-cycle", action="store_true")
+    execution.add_argument("--preview-only", action="store_true")
     parser.add_argument("--mode", choices=("test", "final"), default="final")
     parser.add_argument("--skill-writing", action="store_true")
     parser.add_argument("--reasoning-effort", default="low",

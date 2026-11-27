@@ -11,6 +11,7 @@ from uni_robot_agent.tools.toolkit import ToolOutput, ToolProvider, ToolSpec, bi
 
 
 ARM = {"type": "string", "enum": ["left", "right"]}
+INSTRUCTION = schema({"instruction": {"type": "string", "minLength": 1, "maxLength": 1000}}, ("instruction",))
 TOOLS = (
     ToolSpec("move_relative", "Move one arm by the given displacement in the EX001 observation axes (metres, XYZ front, left, up).",
              schema({"arm": ARM, "delta_m": {"type": "array", "items": {"type": "number"},
@@ -19,7 +20,12 @@ TOOLS = (
              schema({"arm": ARM}, ("arm",))),
     ToolSpec("release", "Open one gripper by one small step.", schema({"arm": ARM}, ("arm",))),
     ToolSpec("vla_act", "Ask WALL-X for one EX001 sync chunk for a short, concrete manipulation instruction.",
-             schema({"instruction": {"type": "string", "minLength": 1, "maxLength": 1000}}, ("instruction",))),
+             INSTRUCTION),
+    ToolSpec("preview_vla", "Record a WALL-X prediction with zero action frames. Use the version shown with "
+             "the injected official EX001 observation, from the same three views used for the instruction.",
+             schema({"instruction": {"type": "string", "minLength": 1, "maxLength": 1000},
+                     "observation_version": {"type": "integer", "minimum": 1}},
+                    ("instruction", "observation_version"))),
     ToolSpec("set_grippers", "Open both G grippers fully or return both openings to zero. Hold both arm poses.",
              schema({"target": {"type": "string", "enum": ["open", "zero"]}}, ("target",))),
 )
@@ -42,7 +48,7 @@ class OfficialTools(ToolProvider):
         specs = [spec for spec in TOOLS if self.names is None or spec.name in self.names]
         return bind_tools(specs, provider_id=self.provider_id, handlers={
             "move_relative": self.move_relative, "grasp": self.grasp, "release": self.release,
-            "vla_act": self.vla_act, "set_grippers": self.set_grippers,
+            "vla_act": self.vla_act, "preview_vla": self.preview_vla, "set_grippers": self.set_grippers,
         }, invoke=self.episode.invoke)
 
     def get_declared_tools(self):
@@ -59,6 +65,10 @@ class OfficialTools(ToolProvider):
 
     def vla_act(self, instruction):
         return self._action(kind="vla", instruction=instruction)
+
+    def preview_vla(self, instruction, observation_version):
+        return self._action(kind="preview_vla", instruction=instruction,
+                            observation_version=observation_version)
 
     def set_grippers(self, target):
         return self._action(kind="set_grippers", target=target)

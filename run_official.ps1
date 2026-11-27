@@ -3,10 +3,12 @@ param(
     [ValidatePattern('^\d{1,3}(\.\d{1,3}){3}$')][string] $RobotAddress = '10.230.24.18',
     [int] $RelayPort = 8002,
     [int] $MonitorPort = 8776,
-    [switch] $GripperCycle
+    [switch] $GripperCycle,
+    [switch] $PreviewOnly
 )
 
 $ErrorActionPreference = 'Stop'
+if ($GripperCycle -and $PreviewOnly) { throw 'Choose either a gripper cycle or a prediction-only session.' }
 Set-Location $PSScriptRoot
 $projectPath = (Resolve-Path 'workspace/02_projects/quanta_sim').Path
 $runsPath = (Resolve-Path 'runs').Path
@@ -64,6 +66,7 @@ $dockerArgs = @('run', '--pull', 'never', '-i', '--rm', '--name', $containerName
     '--environment', "http://${observeAddress}:18840", '--client-path', $sessionPath,
     '--port', "$RelayPort", '--monitor-port', "$MonitorPort", '--output', '/workspace/.work/quanta-runs/official-ex001')
 if ($GripperCycle) { $dockerArgs += '--gripper-cycle' }
+if ($PreviewOnly) { $dockerArgs += '--preview-only' }
 
 $launch = [Diagnostics.ProcessStartInfo]::new((Get-Command docker).Source)
 $launch.UseShellExecute = $false

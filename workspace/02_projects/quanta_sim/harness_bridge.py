@@ -194,7 +194,7 @@ class WallxLog:
                 summary["gripper_last"][arm] = float(gripper[-1])
         return summary
 
-    def record(self, payload, reply, *, kind, elapsed_s):
+    def record(self, payload, reply, *, kind, elapsed_s, preview_context=None):
         if self.root is None:
             return
         observation = payload.get("observation") or {}
@@ -243,6 +243,10 @@ class WallxLog:
             "latency_ms": round(elapsed_s * 1000, 1),
             "reply": self._reply_summary(reply),
         }
+        if preview_context is not None:
+            record["session_id"] = preview_context["session_id"]
+            record["observation_version"] = preview_context["observation_version"]
+            record["model_metadata"] = preview_context["model_metadata"]
         if store and isinstance(reply, dict) and isinstance(reply.get("actions"), dict):
             candidates = {
                 arm: {key: block[key] for key in ("position", "rotation_rpy", "gripper") if key in block}
@@ -257,6 +261,7 @@ class WallxLog:
         with self.lock:
             with (self.root / "calls.jsonl").open("a", encoding="utf-8") as handle:
                 handle.write(line + "\n")
+        return index
 
 
 @dataclass
@@ -391,18 +396,28 @@ def make_server(*, host: str, port: int, mode: str, api_url: str, api_key: str,
                         payload["return_body"] = return_body
                         control.accept_observation(payload["observation"])
                         action = control.next_action(payload["observation"]["state"])
-                        if action and control.gripper_cycle and action.command["kind"] == "vla":
+                        while action and control.is_preview(action):
                             sent = dict(payload, instruction=action.command["instruction"])
                             started = time.perf_counter()
                             api_ws.send(pack(sent))
                             prediction = unpack(api_ws.recv(timeout=TIMEOUT))
-                            wallx.record(sent, prediction, kind="preview",
-                                         elapsed_s=time.perf_counter() - started)
+                            log_index = wallx.record(
+                                sent, prediction, kind="preview", elapsed_s=time.perf_counter() - started,
+                                preview_context={
+                                    "session_id": control.session_id,
+                                    "observation_version": control.latest()[1],
+                                    "model_metadata": {
+                                        key: metadata[key]
+                                        for key in ("model", "model_version", "action_horizon", "row_dt_s")
+                                        if key in metadata and isinstance(metadata[key], (str, int, float))
+                                    },
+                                },
+                            )
                             if not isinstance(prediction, dict) or prediction.get("embodiment") != payload["embodiment"]:
                                 raise ValueError("Invalid WALL-X preview response")
                             validate_actions(prediction.get("actions"), payload["embodiment"], return_body)
-                            print("[harness] real WALL-X preview validated; no VLA actions dispatched", flush=True)
-                            control.preview(action)
+                            print("[harness] WALL-X preview validated; no actions dispatched", flush=True)
+                            control.preview(action, rows_per_arm=HORIZON, log_index=log_index)
                             action = control.next_action()
                         if action is None:
                             client_ws.close(code=1000, reason="agent session ended or idle")

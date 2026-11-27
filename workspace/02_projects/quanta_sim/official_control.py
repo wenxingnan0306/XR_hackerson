@@ -5,6 +5,7 @@ import json
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from threading import Condition, Event
+from uuid import uuid4
 
 import numpy as np
 
@@ -18,14 +19,18 @@ class Action:
 
 
 class OfficialControl:
-    def __init__(self, *, idle_timeout=60.0, action_timeout=90.0, gripper_cycle=False):
+    def __init__(self, *, idle_timeout=60.0, action_timeout=90.0, gripper_cycle=False, preview_only=False):
+        if gripper_cycle and preview_only:
+            raise ValueError("Gripper cycle and preview-only modes cannot be combined")
         self.idle_timeout = idle_timeout
         self.action_timeout = action_timeout
+        self.session_id = uuid4().hex
         self.condition = Condition()
         self.connected = False
         self.observation_ready = False
         self.closed = False
         self.gripper_cycle = gripper_cycle
+        self.preview_only = preview_only
         self.gripper_phase = 0
         self.prediction_previewed = False
         self.observation = None
@@ -84,17 +89,25 @@ class OfficialControl:
 
     def dispatch(self, action: Action) -> bool:
         with self.condition:
-            if self.action is not action or self.closed:
+            if self.action is not action or self.closed or self.preview_only or self.is_preview(action):
                 return False
             action.dispatched = True
             return True
 
-    def preview(self, action: Action) -> None:
+    def is_preview(self, action: Action) -> bool:
+        return action.command["kind"] == "preview_vla" or (
+            self.gripper_cycle and action.command["kind"] == "vla"
+        )
+
+    def preview(self, action: Action, *, rows_per_arm: int, log_index: int | None) -> None:
         with self.condition:
-            if self.action is action:
-                self.prediction_previewed = True
-                self.complete({"status": "prediction_validated", "rows_per_arm": 32,
-                               "client_action_frames": 0})
+            if self.action is action and self.is_preview(action) and not self.closed:
+                if self.gripper_cycle:
+                    self.prediction_previewed = True
+                self.complete({"status": "prediction_validated", "rows_per_arm": rows_per_arm,
+                               "client_action_frames": 0, "observation_version": self.observation_version,
+                               "session_id": self.session_id, "wallx_log_index": log_index,
+                               "geometry_reviewed": False})
 
     def submit(self, command: dict) -> dict:
         validate_command(command)
@@ -102,6 +115,10 @@ class OfficialControl:
             if self.closed or not self.observation_ready or self.action is not None:
                 return {"status": "not_started", "error": "EX001 Client is unavailable or busy"}
             kind = command["kind"]
+            if self.preview_only and kind != "preview_vla":
+                return {"status": "not_started", "error": "The EX001 preview-only session does not allow motion"}
+            if kind == "preview_vla" and command["observation_version"] != self.observation_version:
+                return {"status": "not_started", "error": "EX001 observation changed before WALL-X preview"}
             if self.gripper_cycle:
                 targets = ("open", "zero")
                 if kind == "vla" and not self.prediction_previewed and self.gripper_phase == 0:
@@ -143,11 +160,15 @@ def validate_command(command: dict) -> None:
     kind = command.get("kind")
     if kind == "set_grippers" and command.get("target") in {"open", "zero"}:
         return
-    if kind == "vla":
+    if kind in {"vla", "preview_vla"}:
         instruction = command.get("instruction")
-        if isinstance(instruction, str) and instruction.strip() and len(instruction) <= 1000:
-            return
-        raise ValueError("Give one non-empty WALL-X instruction (maximum 1000 characters)")
+        if not isinstance(instruction, str) or not instruction.strip() or len(instruction) > 1000:
+            raise ValueError("Give one non-empty WALL-X instruction (maximum 1000 characters)")
+        if kind == "preview_vla":
+            version = command.get("observation_version")
+            if type(version) is not int or version < 1:
+                raise ValueError("WALL-X preview needs the current EX001 observation version")
+        return
     if kind not in {"move_relative", "grasp", "release"} or command.get("arm") not in {"left", "right"}:
         raise ValueError("A direct action must name a valid action and arm")
     if kind == "move_relative":
@@ -158,6 +179,8 @@ def validate_command(command: dict) -> None:
 
 def direct_prediction(command: dict, request: dict, *, horizon: int, gripper_max: float):
     """Build a small move in the same coordinates the official Client reported."""
+    if command.get("kind") not in {"move_relative", "grasp", "release", "set_grippers"}:
+        raise ValueError("Expected a direct EX001 motion or gripper command")
     measured = request["observation"]["state"]
     targets = {}
     for side in ("left", "right"):
