@@ -5,6 +5,9 @@ description: Safe tool order for the local Quanta X1 Pro rehearsal simulator. Re
 
 # Quanta rehearsal tool order
 
+These instructions apply to the rehearsal simulator. The official EX001 profile
+provides its own robot tools and physical task skills.
+
 1. Call `capture_scene` first; the three RGB views are the only current observation.
 2. Use `move` to an approach pose above the target, then a second `move` down to the grasp pose. Keep each motion small; the arm is kinematic and does not need force control.
 3. `grasp` closes the parallel jaws (opening 0). `release` opens them (opening 1). Verify from the returned image, not from the grasp call alone.

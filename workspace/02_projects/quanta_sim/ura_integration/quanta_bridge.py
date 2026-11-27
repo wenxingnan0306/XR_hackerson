@@ -77,6 +77,8 @@ Use move_relative for a known, clear displacement. Use grasp
 and release for small gripper changes. Use vla_act for a single language-guided
 manipulation that needs visual grounding. Use one action at a time and verify
 it with a fresh observation. A controller receipt is not task success.
+For a threaded-bulb task, first read quanta_real/e27-threaded-release/SKILL.md.
+Check the available capabilities before issuing any contact motion for that task.
 If execution is unknown or the path is obstructed, stop the task and report it.
 Every turn must end with a tool call; plain text alone does not end the episode.
 When the task is done or cannot continue, call finish with an honest status.

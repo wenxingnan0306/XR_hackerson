@@ -1,0 +1,21 @@
+---
+name: quanta-ex001-threaded-release
+description: Identify, segment, verify, and place a socket-mounted threaded bulb using the official EX001 client.
+---
+
+# Threaded bulb removal on official EX001
+
+1. Read the current instruction and ground the bulb by its relationship to the named socket. Identify the destination independently. Record other bulbs or fixtures to protect. If several mounted bulbs match, get a new view or request clarification. Re-ground the table and both arms whenever the layout changes.
+2. Choose the manipulation and observation arms from their actual paths, joint margins, and camera views. Estimate the socket mouth and outward axis from calibrated data. Confirm the grasp center, pads, and both arms' clearances through approach, rotation, retreat, and transport. A nominal TCP and a usable gripper opening do not establish a grasp on this bulb.
+3. Use WALL-X for a short free-space pre-grasp proposal when the current profile can review the returned block before dispatch. Keep its contribution in the trace. The standard official `vla_act` dispatches in a normal session. A diagnostic preview requires its corresponding verified mode. Geometry and unchanged observation-arm pose must be established before selection.
+4. Use an available, calibrated threaded-turn capability for contact. Rotate about the socket axis using the measured direction and nominal axial advance. Inspect new evidence after each bounded segment. Relative thread exposure or a tracked asymmetric bulb feature can establish progress. End-effector rotation and client receipts are observations of other parts of the system.
+5. Before opening for a regrasp, verify that the bulb is still retained by the socket and that the arm has stopped. Open and clear the complete finger sweep before resetting the wrist. Re-observe the bulb and grasp at its current height. When evidence of retention is ambiguous, maintain the grip and resolve the ambiguity first.
+6. Keep the grip through a separate, bounded trial lift. Confirm that the same bulb moves with the gripper, the lowest thread clears the socket mouth by more than measurement uncertainty, and the socket stays fixed. If either view loses the target, hold the state and seek a better observation. For release into the tray, confirm the bulb is supported, then open and verify stable containment after the fingers clear.
+7. During a judged interruption, clear the open fingers and verify that the client is stopped and the queue is empty. Wait for operator clearance. Resume from relocalized observations taken after the interference, with a new action epoch. After an ambiguous in-flight outcome, stop and report the unresolved state.
+
+The standard EX001 relative-move tool only translates, and the E27 planners in
+`e27_offline.py` and `e27_workflow.py` produce offline candidates. When the
+session lacks a validated contact capability, report the missing prerequisite
+instead of approximating a twist with translations or chaining unreviewed model
+chunks. Use the timer from the first arm motion and preserve physical evidence
+for every condition in the requested instruction.

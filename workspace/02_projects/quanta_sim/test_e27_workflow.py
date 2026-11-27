@@ -1,0 +1,204 @@
+import unittest
+from dataclasses import replace
+
+import numpy as np
+from scipy.spatial.transform import Rotation
+
+from e27_offline import ReleaseFrame, TurnLimits
+from e27_workflow import E27Workflow, Fact, Observation, PAUSE_FACTS, ProbeLimits, Step, score_a_case, select_target
+
+
+SEATED = {Fact.SUPPORTED_BY_SOCKET, Fact.THREAD_ENGAGED}
+HOLD = {Fact.HELD, Fact.ALIGNED, Fact.SOCKET_STABLE, Fact.STOPPED}
+TRAY = {Fact.SUPPORTED_BY_TRAY, Fact.INSIDE_TRAY}
+PROBE_LIMITS = ProbeLimits(0.002, 0.001, 0.001, 0.02)
+
+
+def observation(target, version, *facts):
+    return Observation(version, f"capture-{version}", target, frozenset({Fact.WORKSPACE_CLEAR, *facts}))
+
+
+class WorkflowTests(unittest.TestCase):
+    def new_episode(self, target=None):
+        if target is None:
+            target = select_target([("installed", "socket")], "tray", protected_ids={"similar"})
+        return E27Workflow(observation(target, 0))
+
+    def advance(self, episode, step, facts, *, source="harness", **details):
+        frame = observation(episode.observation.target, episode.observation.version + 1, *facts)
+        ticket = episode.begin(step, version=episode.observation.version, source=source,
+                               candidate_reviewed=source == "wallx")
+        return episode.finish(ticket, frame, **details)
+
+    def engaged_episode(self, episode, *, source="wallx"):
+        self.advance(episode, Step.ALIGN, SEATED | {Fact.ALIGNED}, source=source)
+        self.advance(episode, Step.GRASP, SEATED | HOLD)
+        self.advance(episode, Step.TURN, SEATED | HOLD, verified_loosening_rad=0.4)
+        return episode
+
+    def regrasp(self, episode, *, intervene=False):
+        self.advance(episode, Step.OPEN_FOR_REGRASP, SEATED | {Fact.GRIPPER_OPEN})
+        self.advance(episode, Step.CLEAR_FINGERS, PAUSE_FACTS)
+        if intervene:
+            episode.pause_for_interference()
+            first_post_interference = episode.observation.version + 2
+            fresh = observation(episode.observation.target, first_post_interference,
+                                *PAUSE_FACTS, Fact.RELOCALIZED)
+            episode.resume(fresh, interference_ended_at=first_post_interference - 1, operator_resumed=True)
+        self.advance(episode, Step.RESET_WRIST, PAUSE_FACTS | {Fact.WRIST_RESET})
+        self.advance(episode, Step.ALIGN, SEATED | {Fact.ALIGNED})
+        self.advance(episode, Step.GRASP, SEATED | HOLD)
+        self.advance(episode, Step.TURN, SEATED | HOLD, verified_loosening_rad=0.3)
+
+    def probe(self, episode, *, measured_gap=0.006):
+        target = episode.observation.target
+        start = episode.observation.version
+        ticket = episode.begin(Step.TRIAL_LIFT, version=start)
+        frames = tuple(
+            ReleaseFrame(version, f"capture-{version}", target.bulb_id, target.socket_id,
+                         measured_gap, 0.0005, 0.0001, 0.0001, 0.001)
+            for version in (start + 1, start + 2)
+        )
+        physically_engaged = SEATED if measured_gap < PROBE_LIMITS.min_clearance_m else set()
+        return episode.finish(ticket, observation(target, start + 2, *HOLD, *physically_engaged),
+                              probe_frames=frames, probe_limits=PROBE_LIMITS)
+
+    def place(self, episode, *, stable=True, protected=True):
+        self.advance(episode, Step.TRANSFER, TRAY | HOLD)
+        self.advance(episode, Step.OPEN_AT_TRAY, TRAY | {Fact.GRIPPER_OPEN})
+        next_version = episode.observation.version + 1
+        ticket = episode.begin(Step.VERIFY_PLACEMENT, version=episode.observation.version)
+        evidence = TRAY | {Fact.BULB_INTACT, Fact.SOCKET_UNCHANGED_DURING_TASK, Fact.FINGERS_CLEAR}
+        if stable:
+            evidence.add(Fact.PLACEMENT_STABLE)
+        final = observation(episode.observation.target, next_version, *evidence)
+        if protected:
+            final = replace(final, observed_unchanged_ids=episode.observation.target.protected_ids)
+        return episode.finish(ticket, final)
+
+    def test_six_a_list_scores_from_verified_milestones(self):
+        for case in range(1, 7):
+            with self.subTest(case=case):
+                episode = self.engaged_episode(self.new_episode(), source="harness" if case == 4 else "wallx")
+                if case in (2, 3, 4, 5, 6):
+                    self.regrasp(episode, intervene=case == 5)
+                self.assertEqual(self.probe(episode), "observed")
+                self.assertEqual(self.place(episode), "observed")
+                self.assertEqual(score_a_case(case, episode.evidence)["score"], 10)
+                self.assertEqual(episode.allowed_steps, ())
+
+    def test_blind_scene_with_two_sockets_requires_instruction_grounding(self):
+        pairs = [("left_bulb", "rear_socket"), ("right_bulb", "front_socket")]
+        with self.assertRaisesRegex(ValueError, "single intended"):
+            select_target(pairs, "new_tray")
+        target = select_target(pairs, "new_tray", socket_hint="rear_socket",
+                               protected_ids=("right_bulb", "loose_lookalike"))
+        episode = self.engaged_episode(self.new_episode(target))
+        self.regrasp(episode, intervene=True)
+        self.assertEqual(episode.epoch, 1)
+        self.assertEqual(self.probe(episode), "observed")
+        self.assertEqual(self.place(episode, protected=False), "observed")
+        self.assertEqual(score_a_case(6, episode.evidence)["score"], 8)
+
+    def test_grip_cannot_open_while_unsupported_or_before_clean_separation(self):
+        episode = self.engaged_episode(self.new_episode())
+        target = episode.observation.target
+        episode.refresh(observation(target, episode.observation.version + 1, *HOLD))
+        with self.assertRaisesRegex(ValueError, "physical preconditions"):
+            episode.begin(Step.OPEN_FOR_REGRASP, version=episode.observation.version)
+        with self.assertRaisesRegex(ValueError, "cannot start"):
+            episode.begin(Step.TRANSFER, version=episode.observation.version)
+        self.assertEqual(self.probe(episode, measured_gap=0.001), "insufficient_evidence")
+        self.assertNotIn("fully_out", episode.evidence)
+        self.assertIn(Step.TURN, episode.allowed_steps)
+
+    def test_client_receipt_reuse_stale_capture_and_slip_cannot_advance(self):
+        episode = self.engaged_episode(self.new_episode())
+        start = episode.observation
+        ticket = episode.begin(Step.TURN, version=start.version)
+        with self.assertRaisesRegex(ValueError, "cannot start"):
+            episode.begin(Step.TURN, version=start.version)
+        with self.assertRaisesRegex(ValueError, "non-replayed"):
+            episode.finish(ticket, replace(start, version=start.version + 1), verified_loosening_rad=0.5)
+        other_target = replace(start.target, bulb_id="loose-distractor")
+        with self.assertRaisesRegex(ValueError, "locked"):
+            episode.finish(ticket, observation(other_target, start.version + 1, *HOLD),
+                           verified_loosening_rad=0.5)
+        with self.assertRaisesRegex(ValueError, "observed loosening"):
+            episode.finish(ticket, observation(start.target, start.version + 1, *HOLD),
+                           verified_loosening_rad=0.0)
+        episode.mark_unknown(ticket)
+        self.assertTrue(episode.halted)
+        self.assertEqual(episode.allowed_steps, ())
+
+    def test_human_pause_requires_relocalization_and_operator_clearance(self):
+        episode = self.engaged_episode(self.new_episode())
+        with self.assertRaisesRegex(ValueError, "intervention requires"):
+            episode.pause_for_interference()
+        self.advance(episode, Step.OPEN_FOR_REGRASP, SEATED | {Fact.GRIPPER_OPEN})
+        self.advance(episode, Step.CLEAR_FINGERS, PAUSE_FACTS)
+        episode.pause_for_interference()
+        old = episode.observation
+        with self.assertRaisesRegex(ValueError, "relocalized"):
+            episode.resume(observation(old.target, old.version + 2, *PAUSE_FACTS),
+                           interference_ended_at=old.version + 1, operator_resumed=True)
+        with self.assertRaisesRegex(ValueError, "operator"):
+            episode.resume(observation(old.target, old.version + 2, *PAUSE_FACTS, Fact.RELOCALIZED),
+                           interference_ended_at=old.version + 1, operator_resumed=False)
+        self.assertEqual(score_a_case(5, {"fully_out", "in_tray_stable", "no_damage"})["score"], 5)
+
+    def test_placement_must_stay_in_tray_after_opening(self):
+        episode = self.engaged_episode(self.new_episode())
+        self.probe(episode)
+        with self.assertRaisesRegex(ValueError, "verify_placement"):
+            self.place(episode, stable=False)
+        self.assertNotIn("in_tray_stable", episode.evidence)
+
+    def test_moved_lookalike_cannot_earn_points_after_it_is_returned(self):
+        episode = self.engaged_episode(self.new_episode())
+        latest = episode.observation
+        updated = observation(latest.target, latest.version + 1, *latest.facts)
+        episode.refresh(replace(updated, observed_moved_ids=frozenset({"similar"})))
+        self.probe(episode)
+        self.place(episode)
+        self.assertEqual(score_a_case(6, episode.evidence)["score"], 8)
+
+    def test_unreviewed_proposals_and_socket_motion_do_not_advance(self):
+        episode = self.new_episode()
+        with self.assertRaisesRegex(ValueError, "review the WALL-X"):
+            episode.begin(Step.ALIGN, version=episode.observation.version, source="wallx")
+        self.engaged_episode(episode)
+        ticket = episode.begin(Step.TURN, version=episode.observation.version)
+        moved = observation(episode.observation.target, episode.observation.version + 1, Fact.SOCKET_MOVED)
+        self.assertEqual(episode.finish(ticket, moved, verified_loosening_rad=0.5), "socket_moved")
+        self.assertTrue(episode.halted)
+
+    def test_shifted_tilted_blind_scene_generates_bound_ex001_contact_block(self):
+        locked = select_target([("bulb-on-riser", "higher-socket")], "rear-tray")
+        episode = self.engaged_episode(self.new_episode(locked))
+        start = episode.observation
+        with self.assertRaisesRegex(ValueError, "free-space"):
+            episode.begin(Step.TURN, version=start.version, source="wallx")
+        ticket = episode.begin(Step.TURN, version=start.version)
+        axis = Rotation.from_euler("y", 0.2).apply([0, 0, 1])
+        offset = np.array([0.2, 0, 0])
+        pivot = np.array([0.45, 0.16, 0.82])
+        request = {"embodiment": "quanta_x1_pro/gripper-g", "observation": {"state": {
+            "left_ee": {"position": (pivot - offset + 0.05 * axis).tolist(), "rotation_rpy": [0]*3, "gripper": 0.4},
+            "right_ee": {"position": [0.4, -0.3, 0.8], "rotation_rpy": [0]*3, "gripper": 0.7},
+        }}}
+        geometry = dict(arm="left", axis_point_m=pivot, axis_out=axis, flange_to_grasp_m=offset,
+                        turn_rad=0.35, loosening_direction=1, thread_lead_m=0.0036,
+                        limits=TurnLimits(0.5, 0.002, 0.001, 0.01))
+        with self.assertRaisesRegex(ValueError, "exact observation"):
+            episode.preview_contact(ticket, request, capture_id="older-frame", **geometry)
+        block = episode.preview_contact(ticket, request, capture_id=start.capture_id, **geometry)["actions"]
+        poses = block["left_ee"]
+        grasp = np.asarray(poses["position"]) + Rotation.from_euler("xyz", poses["rotation_rpy"]).apply(offset)
+        rise = geometry["thread_lead_m"] * geometry["turn_rad"] / (2 * np.pi)
+        np.testing.assert_allclose(grasp[-1] - grasp[0], rise * axis, atol=1e-10)
+        self.assertEqual(block["right_ee"]["position"], [[0.4, -0.3, 0.8]] * 32)
+
+
+if __name__ == "__main__":
+    unittest.main()
