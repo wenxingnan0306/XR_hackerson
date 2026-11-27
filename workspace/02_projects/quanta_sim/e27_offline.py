@@ -57,6 +57,9 @@ def fit_socket_axis(
     points = np.asarray(rim_points_m, dtype=float)
     if points.ndim != 2 or points.shape[1] != 3 or len(points) < 6 or not np.isfinite(points).all():
         raise ValueError("expected at least six finite 3D rim points")
+    points = np.unique(points, axis=0)
+    if len(points) < 6:
+        raise ValueError("expected at least six distinct 3D rim points")
     tolerances = (max_plane_error_m, max_radial_error_m)
     if not all(np.isfinite(value) and value > 0 for value in tolerances):
         raise ValueError("rim tolerances must be finite and positive")
