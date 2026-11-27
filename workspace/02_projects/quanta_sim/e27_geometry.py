@@ -18,9 +18,10 @@ from scipy.optimize import least_squares
 from scipy.spatial.transform import Rotation
 
 from e27_grasp import ContactBand, JawCalibration, generate_pregrasps, rank_pregrasps
-from e27_offline import SocketAxis
-from e27_urdf import compile_urdf_scene
-from e27_vla_review import ApproachLimits, SweptGeometry, logged_preview_inputs, review_wallx_pregrasp
+from e27_offline import ARMS, ReleaseFrame, SocketAxis, release_evidence
+from e27_transfer import HeldBulb, TransferLimits, TrayInterior, plan_transfer_step
+from e27_urdf import HELD_BULB_GEOM, attach_held_bulb, compile_urdf_scene
+from e27_vla_review import ApproachLimits, SweptGeometry, _paths, logged_preview_inputs, review_wallx_pregrasp
 from e27_workflow import select_target
 
 
@@ -52,6 +53,12 @@ class SweepReport:
     geometry: SweptGeometry | None
     reason: str | None
     sample_count: int
+
+
+@dataclass(frozen=True)
+class HeldContacts:
+    arm: str
+    pad_geoms: tuple[str, ...]
 
 
 @dataclass(frozen=True)
@@ -103,7 +110,7 @@ def _ancestors(model, body_id):
         body_id = model.body_parentid[body_id]
 
 
-def _scene_pairs(model, arms, obstacles, attached_pairs):
+def _scene_pairs(model, arms, obstacles, attached_pairs, held_contacts):
     moving_bodies = {
         name: {model.jnt_bodyid[joint] for joint in arm.joint_ids} for name, arm in arms.items()
     }
@@ -133,6 +140,8 @@ def _scene_pairs(model, arms, obstacles, attached_pairs):
         raise ValueError("name the enabled, fixed scene obstacles to include in the sweep")
     ignore = set()
     for names in attached_pairs:
+        if HELD_BULB_GEOM in names:
+            raise ValueError("held-bulb exceptions must identify its measured pad contacts")
         first, second = sorted(_model_id(model, mujoco.mjtObj.mjOBJ_GEOM, name) for name in names)
         body1, body2 = model.geom_bodyid[[first, second]]
         sides = {owners.get(first), owners.get(second)} - {None}
@@ -141,6 +150,16 @@ def _scene_pairs(model, arms, obstacles, attached_pairs):
                 or len(sides) != 1 or not adjacent):
             raise ValueError("only adjacent robot links may be excluded, never a cross-arm or obstacle pair")
         ignore.add((first, second))
+    if held_contacts is not None:
+        held = _model_id(model, mujoco.mjtObj.mjOBJ_GEOM, HELD_BULB_GEOM)
+        side = ARMS.get(held_contacts.arm)
+        if side is None or owners.get(held) != side or not held_contacts.pad_geoms:
+            raise ValueError("held envelope and observed pad contacts must be on the carrying arm")
+        for name in held_contacts.pad_geoms:
+            pad = _model_id(model, mujoco.mjtObj.mjOBJ_GEOM, name)
+            if pad == held or owners.get(pad) != side or pad in obstacle_ids:
+                raise ValueError("only the carrying arm's observed pad contacts may touch the held envelope")
+            ignore.add(tuple(sorted((held, pad))))
     moving = [geom for geom, side in owners.items() if side is not None]
     plane = mujoco.mjtGeom.mjGEOM_PLANE
     if np.any(model.geom_type[moving] == plane):
@@ -153,7 +172,7 @@ def _scene_pairs(model, arms, obstacles, attached_pairs):
 
 class PairedArmSweep:
     def __init__(self, model, *, arms, fixed_qpos, measured_grippers, session_id, observation_version,
-                 obstacles, limits: SweepLimits, attached_pairs=()):
+                 obstacles, limits: SweepLimits, attached_pairs=(), held_contacts: HeldContacts | None = None):
         if set(arms) != {"left_ee", "right_ee"}:
             raise ValueError("provide left_ee and right_ee arm bindings")
         if (not all(np.isfinite(value) and value > 0 for value in vars(limits).values())
@@ -177,7 +196,7 @@ class PairedArmSweep:
         self.fixed_qpos = np.array(fixed_qpos, dtype=float, copy=True)
         if self.fixed_qpos.shape != (model.nq,) or not np.isfinite(self.fixed_qpos).all():
             raise ValueError("provide the captured qpos state for the fixed lift, grippers and other joints")
-        self.pairs, moving = _scene_pairs(model, self.arms, obstacles, attached_pairs)
+        self.pairs, moving = _scene_pairs(model, self.arms, obstacles, attached_pairs, held_contacts)
         slide = model.jnt_qposadr[model.jnt_type == mujoco.mjtJoint.mjJNT_SLIDE]
         # Triangle-inequality bound on the distance from any hinge anchor to
         # any moving surface point. A hinge contributes at most twice its
@@ -336,8 +355,63 @@ def _search_grasps(setup, request, reply, *, limits, swept_check):
             "wallx_review": wallx_review, "reasons": ()}
 
 
-def review_setup(setup_path: Path, log_path: Path, index: int, *, search_grasps=False):
+def _carry_scene(setup):
+    scene = setup["carry_plan"]
+    assert_ref = (setup["session_id"], setup["observation_version"])
+    if ((scene["session_id"], scene["observation_version"]) != assert_ref
+            or scene["bulb_currently_held"] is not True):
+        raise ValueError("carry geometry needs the observed held bulb in the current EX001 capture")
+    held = HeldBulb(**scene["held"])
+    tray = TrayInterior(**scene["tray"])
+    if held.arm not in ARMS:
+        raise ValueError("carry geometry needs a valid active arm")
+    tray_geoms = set(scene["tray_geoms"])
+    if not tray_geoms or not tray_geoms <= set(setup["obstacles"]):
+        raise ValueError("the configured tray collision geometry must be included in the sweep")
+    proof = dict(scene["release"])
+    frames = tuple(ReleaseFrame(**frame) for frame in proof.pop("frames"))
+    if (proof.pop("session_id") != setup["session_id"] or not frames
+            or any(frame.bulb_id != held.bulb_id or frame.socket_id != scene["source_socket_id"]
+                   or frame.sequence > setup["observation_version"] for frame in frames)):
+        raise ValueError("release proof must match the carried bulb and precede this capture")
+    if release_evidence(frames, **proof) != "released":
+        raise ValueError("verify the bulb has physically detached before planning transfer")
+    contacts = HeldContacts(held.arm, tuple(scene["contact_pad_geoms"]))
+    return held, tray, TransferLimits(**scene["limits"]), contacts
+
+
+def _review_transfer(request, held, tray, limits, *, sweep, approach_limits):
+    minimums = (approach_limits.min_clearance_m, approach_limits.min_joint_margin_rad)
+    if not all(np.isfinite(value) and value > 0 for value in minimums):
+        raise ValueError("carry review needs positive clearance and joint-margin requirements")
+    plan = plan_transfer_step(request, held=held, tray=tray, limits=limits)
+    details = {"carry_stage": plan.stage, "bulb_id": held.bulb_id, "tray_id": tray.tray_id,
+               "held_bottom_in_tray_m": plan.held_bottom_in_tray_m,
+               "target_in_tray_m": plan.target_in_tray_m}
+    if plan.reply is None:
+        return {**details, "accepted_model_path": False, "reasons": ("tray_support_unverified",)}
+    report = sweep.inspect(request, _paths(request, plan.reply))
+    if report.geometry is None:
+        return {**details, "accepted_model_path": False, "reasons": ("swept_geometry_unverified",),
+                "geometry_reason": report.reason, "samples": report.sample_count}
+    reasons = []
+    if report.geometry.min_clearance_m < approach_limits.min_clearance_m:
+        reasons.append("swept_clearance_below_limit")
+    if report.geometry.min_joint_margin_rad < approach_limits.min_joint_margin_rad:
+        reasons.append("joint_margin_below_limit")
+    return {**details, "accepted_model_path": not reasons, "reasons": reasons,
+            "metrics": asdict(report.geometry), "samples": report.sample_count}
+
+
+def review_setup(setup_path: Path, log_path: Path, index: int, *, search_grasps=False, plan_transfer=False):
     setup = json.loads(setup_path.read_text(encoding="utf-8"))
+    if search_grasps and plan_transfer:
+        raise ValueError("choose pre-grasp search or transfer review")
+    arms = {name: ArmBinding(**binding) for name, binding in setup["arms"].items()}
+    held = tray = transfer_limits = held_contacts = held_flange = None
+    if plan_transfer:
+        held, tray, transfer_limits, held_contacts = _carry_scene(setup)
+        held_flange = arms[ARMS[held.arm]].flange_site
     if ("model_xml" in setup) == ("robot_urdf" in setup):
         raise ValueError("choose a prepared model_xml or an explicitly calibrated robot_urdf scene")
     if "robot_urdf" in setup:
@@ -345,11 +419,16 @@ def review_setup(setup_path: Path, log_path: Path, index: int, *, search_grasps=
         model = compile_urdf_scene(
             model_path, flange_mounts=setup["flange_mounts"], scene_obstacles=setup["scene_obstacles"],
             required_collision_links=setup["required_collision_links"], package_roots=setup.get("package_roots"),
+            held=held, held_flange_site=held_flange,
         )
     else:
         model_path = setup_path.parent / setup["model_xml"]
-        model = mujoco.MjModel.from_xml_path(str(model_path))
-    arms = {name: ArmBinding(**binding) for name, binding in setup["arms"].items()}
+        if held is None:
+            model = mujoco.MjModel.from_xml_path(str(model_path))
+        else:
+            spec = mujoco.MjSpec.from_file(str(model_path))
+            attach_held_bulb(spec, held, held_flange)
+            model = spec.compile()
     moving = {joint for arm in arms.values() for joint in arm.joints}
     model_joints = {mujoco.mj_id2name(model, mujoco.mjtObj.mjOBJ_JOINT, n) for n in range(model.njnt)}
     captured = setup["fixed_joint_positions"]
@@ -363,7 +442,7 @@ def review_setup(setup_path: Path, log_path: Path, index: int, *, search_grasps=
         model, arms=arms, fixed_qpos=fixed, measured_grippers=setup["measured_grippers"],
         session_id=setup["session_id"], observation_version=setup["observation_version"],
         obstacles=setup["obstacles"], attached_pairs=setup.get("attached_pairs", ()),
-        limits=SweepLimits(**setup["sweep_limits"]),
+        limits=SweepLimits(**setup["sweep_limits"]), held_contacts=held_contacts,
     )
     with log_path.open(encoding="utf-8") as log:
         records = (json.loads(line) for line in log if line.strip())
@@ -383,6 +462,8 @@ def review_setup(setup_path: Path, log_path: Path, index: int, *, search_grasps=
     limits = ApproachLimits(**setup["approach_limits"])
     if search_grasps:
         details = _search_grasps(setup, request, reply, limits=limits, swept_check=sweep)
+    elif plan_transfer:
+        details = _review_transfer(request, held, tray, transfer_limits, sweep=sweep, approach_limits=limits)
     else:
         review = review_wallx_pregrasp(
             request, reply, arm=setup["arm"], flange_goal_m=setup["flange_goal_m"],
@@ -406,10 +487,13 @@ def main():
     parser.add_argument("setup", type=Path, help="JSON describing the calibrated scene and captured state")
     parser.add_argument("calls", type=Path, help="recorded WALL-X calls.jsonl")
     parser.add_argument("--index", type=int, required=True, help="candidate's receipt/log index")
-    parser.add_argument("--search-grasps", action="store_true", help="rank top and side poses for the recorded scene")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--search-grasps", action="store_true", help="rank top and side poses for the recorded scene")
+    mode.add_argument("--plan-transfer", action="store_true", help="review a carry segment with the held bulb")
     args = parser.parse_args()
     try:
-        result = review_setup(args.setup, args.calls, args.index, search_grasps=args.search_grasps)
+        result = review_setup(args.setup, args.calls, args.index,
+                              search_grasps=args.search_grasps, plan_transfer=args.plan_transfer)
     except (OSError, TypeError, ValueError, KeyError) as error:
         parser.error(str(error))
     print(json.dumps(result, ensure_ascii=False, allow_nan=False))
