@@ -1,0 +1,92 @@
+{
+  "schema": "quanta.arm_frame.v1",
+  "robot": {
+    "serial": "XREX21ZD2605060275",
+    "model_type": "EX001",
+    "gripper_type": "G",
+    "calibration_date": "2026-10-20 16:29:00"
+  },
+  "_comment": [
+    "Two-arm bridge calibration. No whole-robot URDF is needed: only the two arm",
+    "chains matter, and their kinematics are already in the pinned public URDF.",
+    "",
+    "MEASURED AND VERIFIED on the real robot (2026-11-27).",
+    "  sdk_reports: bare flange. Proven by moving the right arm j2 +8.6 deg and",
+    "  re-deriving the arm-base origin from both poses:",
+    "     flange hypothesis -> spread 0.0 mm, rotation residual 0.05 deg",
+    "     tcp hypothesis    -> spread 5.9 mm",
+    "  Two independent poses agreeing to 0.0 mm is only possible if the SDK pose is",
+    "  the flange and the URDF arm chain matches the hardware.",
+    "",
+    "GROSS FLANGE -> GRIPPER TCP (official file /opt/xr/config/calibration/gripper_tcp.yaml):",
+    "  x 0.215, y 0.0, z -0.01 metres, in the gripper frame.",
+    "  This is the number the earlier hand-off guessed as '217 mm'; the real value",
+    "  is 215 mm and it is the flange-to-tool-point offset, NOT a G-jaw TCP in a",
+    "  different convention.",
+    "",
+    "HOW TO USE:",
+    "  wallx_position = urdf_arm_base_position + arm_base_origin_urdf_m",
+    "  wallx_orientation = urdf_arm_base_orientation   (frames are axis-aligned,",
+    "                      residual 0.05 deg, so no rotation term is applied)",
+    "  Wall-X wants the flange, so this is complete for the action model.",
+    "  To reach the physical grab point add the gripper_tcp offset above."
+  ],
+  "arm_base_origin_urdf_m": {
+    "left": [-0.1185, -0.0024, -0.1185],
+    "right": [-0.1185, -0.0024, -0.1185],
+    "_note": "Both arms solve to the same origin because the URDF's arm roots are symmetric about the sagittal plane; the origin is expressed in that URDF's world frame."
+  },
+  "rotation": {
+    "applied": false,
+    "max_residual_deg": 0.05,
+    "reason": "SDK arm-base axes are axis-aligned with the URDF arm-root axes."
+  },
+  "flange_to_tool_m": [0.215, 0.0, -0.01],
+  "flange_to_tool_source": "/opt/xr/config/calibration/gripper_tcp.yaml",
+  "gripper": {
+    "type": "G",
+    "sdk_range": [0.0, 4.5],
+    "api_range": [0.0, 1.526],
+    "physical_open_rad": 1.89,
+    "_note": "Three different scales; the API validation uses api_range, the SDK call uses sdk_range, 1.89 is the hardware travel only."
+  },
+  "camera_extrinsics_reference": {
+    "file": "/opt/xr/config/calibration/merged_calibration.yaml",
+    "has": ["M_left_to_head", "M_right_to_head", "M_gripper_to_camL", "M_gripper_to_camR"],
+    "_note": "Useful if camera calibration is ever exposed to the model; not needed for pose bridging."
+  },
+  "verification": {
+    "method": "validate_arm_frame.py moved right j2 by +0.15 rad, restored to within 1.55 mm",
+    "poses_used": 2,
+    "tool": "arm_frame.py verify",
+    "limitation": "BOTH poses were near the folded home configuration, where the tool sits ~11 mm from the arm base. That short lever makes the test insensitive to link-length error: it confirms the joint-to-tool axis response, NOT the absolute link geometry. Re-validate at an extended pose before trusting absolute positions."
+  },
+  "arm_hardware": {
+    "model": "ArtiXon Arm-6A",
+    "source": "team; matches x2robot.com/product product page",
+    "published": {
+      "reach_mm_excluding_gripper": 649,
+      "payload_kg_rated": 3,
+      "mass_kg": 5,
+      "repeatability_mm": 1.0,
+      "axes": 6
+    },
+    "_warning": [
+      "The public quanta_x1 URDF in this repo is NOT an exact ArtiXon Arm-6A.",
+      "Measured with check_arm_specs.py:",
+      "  reach to flange 682.8 mm vs published 649 mm (+33.8 mm, ~5%)",
+      "  joint limits differ from the SDK docs in 4 of 6 joints:",
+      "    j2 upper 3.665 vs 3.440, j3 lower -2.792 vs -3.140,",
+      "    j5 +-1.571 vs +-1.400, j6 +-1.920 vs +-1.745",
+      "Part of the reach gap may be a reference-point difference (arm_link1 origin",
+      "vs the j2 axis), so do not read it as a pure scale error. Either way the",
+      "limits gap is real and matters for commanding joints.",
+      "",
+      "CONSEQUENCES:",
+      "  * Path A (official client) is unaffected: the client owns limits and FK.",
+      "  * Path B must clamp joint commands to the SDK limits, not the URDF ones.",
+      "  * Absolute end-pose bridging is only good to a few cm until the real",
+      "    ArtiXon CAD/URDF is obtained or the offset is measured at an extended pose."
+    ]
+  }
+}

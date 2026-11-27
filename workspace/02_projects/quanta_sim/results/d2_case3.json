@@ -1,0 +1,110 @@
+{
+  "task_success": true,
+  "score": {
+    "task": "D2",
+    "case": 3,
+    "score": 10.0,
+    "criteria": {
+      "fully_out": 5.0,
+      "in_pad": 3.0,
+      "socket_not_moved": 1.0,
+      "no_damage": 1.0
+    },
+    "rotations_rad": 12.596,
+    "bulb_position": [
+      0.4098,
+      -0.2796,
+      0.7954
+    ],
+    "in_pad": true,
+    "events": [
+      {
+        "event": "attach",
+        "item": "bulb",
+        "side": "right",
+        "step": 10
+      },
+      {
+        "event": "detach",
+        "item": "bulb",
+        "side": "right",
+        "step": 29
+      },
+      {
+        "event": "attach",
+        "item": "bulb",
+        "side": "right",
+        "step": 46
+      },
+      {
+        "event": "detach",
+        "item": "bulb",
+        "side": "right",
+        "step": 65
+      },
+      {
+        "event": "attach",
+        "item": "bulb",
+        "side": "right",
+        "step": 83
+      },
+      {
+        "event": "detach",
+        "item": "bulb",
+        "side": "right",
+        "step": 102
+      },
+      {
+        "event": "attach",
+        "item": "bulb",
+        "side": "right",
+        "step": 120
+      },
+      {
+        "event": "detach",
+        "item": "bulb",
+        "side": "right",
+        "step": 139
+      },
+      {
+        "event": "attach",
+        "item": "bulb",
+        "side": "right",
+        "step": 157
+      },
+      {
+        "event": "detach",
+        "item": "bulb",
+        "side": "right",
+        "step": 176
+      },
+      {
+        "event": "attach",
+        "item": "bulb",
+        "side": "right",
+        "step": 194
+      },
+      {
+        "event": "detach",
+        "item": "bulb",
+        "side": "right",
+        "step": 213
+      },
+      {
+        "event": "attach",
+        "item": "bulb",
+        "side": "right",
+        "step": 231
+      },
+      {
+        "event": "detach",
+        "item": "bulb",
+        "side": "right",
+        "step": 271
+      }
+    ],
+    "success": true
+  },
+  "native_steps": 293,
+  "reason": "session_finished"
+}

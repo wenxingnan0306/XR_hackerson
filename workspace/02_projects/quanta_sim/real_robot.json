@@ -1,0 +1,27 @@
+{
+  "server": "localhost:50051",
+  "report_tool_point": false,
+  "gripper_type": "g",
+  "gripper_full_open": 4.5,
+  "gripper_closed": 0.0,
+  "max_steps": 2400,
+  "control_hz": 20.0,
+  "settle_s": 1.0,
+  "telemetry_hz": 60.0,
+
+  "_comment": [
+    "Fill this in from the two on-board diagnostics, do not guess.",
+    "1) robot_probe.py --sweep-gripper gives the true gripper scale: put the value",
+    "   the jaws report fully open in gripper_full_open, fully closed in",
+    "   gripper_closed, and the physical jaw type in gripper_type (g = rotational,",
+    "   h = translational).",
+    "2) Keep report_tool_point false to expose the native SDK flange pose.",
+    "   The robot body frame and each SDK arm frame require separate calibration.",
+    "3) keep settle_s at or above the time the SDK needs to reach a pose, or the",
+    "   agent will plan on a stale measurement.",
+    "4) telemetry_hz is the console's joint sampling rate (1-100). It only runs",
+    "   while a browser has the telemetry tab open. 60 Hz costs roughly 12 KB/s;",
+    "   the arm streams themselves run at ~240 Hz, so no extra robot calls are",
+    "   made for the higher display rate."
+  ]
+}

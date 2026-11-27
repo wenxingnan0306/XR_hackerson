@@ -1,0 +1,7 @@
+# Windows/Docker Desktop override: run as root so bind-mounted ./keys and ./runs
+# are writable; use OSMesa because Desktop GPU/EGL access is not guaranteed.
+services:
+  quanta:
+    user: "0:0"
+    environment:
+      MUJOCO_GL: osmesa

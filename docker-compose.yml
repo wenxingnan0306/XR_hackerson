@@ -1,0 +1,18 @@
+services:
+  quanta:
+    build: .
+    image: quanta-sim:local
+    stdin_open: true
+    tty: true
+    user: "${UID:-1000}:${GID:-1000}"
+    ports:
+      - "8890:8890"   # optional control panel
+      - "8891:8891"   # API-key input form
+      - "8770:8770"   # URA native monitor / replay
+    volumes:
+      - ./runs:/workspace/.work/quanta-runs
+      - ./keys:/workspace/keys
+    environment:
+      QUANTA_KEYS_FILE: /workspace/keys/quanta_keys.env
+      MUJOCO_GL: egl
+    command: bash

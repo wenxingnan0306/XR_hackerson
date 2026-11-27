@@ -1,0 +1,750 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Uni Robot Agent · 实机任务</title>
+  <style>
+    :root { color-scheme:dark; font: 15px/1.5 system-ui,sans-serif; background:#101318; color:#edf1f6; }
+    * { box-sizing:border-box; } body { margin:0; }
+    header { height:60px; display:flex; align-items:center; gap:18px; padding:0 22px; background:#171c24; border-bottom:1px solid #303846; }
+    header strong { font-size:17px; } header a:first-of-type { margin-left:auto; } a { color:#9ed6c7; }
+    .grid { min-height:calc(100vh - 60px); display:grid; grid-template-columns:minmax(300px,380px) minmax(0,1fr); }
+    aside { padding:22px; border-right:1px solid #303846; }
+    h1,h2 { margin:0 0 10px; line-height:1.3; } h1 { font-size:20px; } h2 { font-size:16px; }
+    fieldset { min-width:0; border:1px solid #394252; border-radius:10px; margin:12px 0; padding:9px 12px; }
+    label { display:block; } .options { display:flex; gap:16px; } legend,.muted { color:#bac5d4; }
+    input,textarea,select,button { font:inherit; } textarea,input[type=password],input[type=text],input[type=number],select { color:#edf1f6; width:100%; border:1px solid #414b5c; border-radius:8px; background:#1c222d; padding:9px 11px; margin:5px 0 8px; } textarea { resize:vertical; min-height:90px; }
+    button { border:1px solid #4f897e; background:#1f604f; color:#fff; border-radius:8px; padding:8px 14px; cursor:pointer; }
+    button.danger { border-color:#9a4c48; background:#6b2b28; }
+    button:disabled,input:disabled,textarea:disabled { opacity:.62; cursor:default; }
+    details { margin:9px 0; } summary { cursor:pointer; color:#cad4df; }
+    .status { font-size:13px; color:#9ed6c7; } #error { margin:10px 0; color:#ffb1a6; }
+    .actions { display:flex; gap:10px; align-items:center; }
+    #steer { border-top:1px solid #303846; margin-top:20px; padding-top:16px; }
+    .workspace { display:grid; grid-template-rows:minmax(250px,38vh) minmax(320px,1fr); min-width:0; min-height:0; overflow:hidden; }
+    .live { padding:14px 20px 8px; display:flex; flex-direction:column; min-height:0; overflow:hidden; border-bottom:1px solid #303846; }
+    .live-head { display:flex; align-items:center; gap:12px; flex-wrap:wrap; }
+    .live-head h2 { white-space:nowrap; margin:0; }
+    .live-head #live-source { font-size:12px; flex:1 1 220px; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+    .live-head #live-state { font-size:12px; flex:1 1 260px; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+    .live-head .muted { font-size:12px; }
+    .toggle { margin-left:auto; font-size:12px; color:#bac5d4; white-space:nowrap; }
+    .cams.paused img { opacity:.35; }
+    .cams { display:grid; grid-template-columns:minmax(0,2fr) minmax(0,1fr) minmax(0,1fr) minmax(0,1fr); gap:8px; min-height:0; flex:1; }
+    .cams figure { margin:0; min-width:0; display:flex; flex-direction:column; }
+    .cams img { width:100%; flex:1; min-height:0; object-fit:contain; background:#05070a; border:1px solid #2b3342; border-radius:8px; }
+    .cams figcaption { font-size:11px; color:#9aa8ba; padding-top:2px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+    .panels { min-width:0; min-height:0; display:flex; flex-direction:column; }
+    .tabs { display:flex; gap:6px; padding:8px 14px 0; border-bottom:1px solid #303846; }
+    .tabs button { border:1px solid #303846; border-bottom:0; border-radius:8px 8px 0 0; background:#171c24; color:#bac5d4; padding:6px 12px; }
+    .tabs button.active { background:#1c222d; color:#edf1f6; }
+    .badge { display:inline-block; min-width:18px; padding:0 5px; margin-left:5px; border-radius:9px; background:#2f7a66; color:#fff; font-size:11px; }
+    .panel { flex:1; min-height:0; display:flex; }
+    .panel[hidden] { display:none; }
+    pre { white-space:pre-wrap; overflow:auto; font:inherit; margin:0; padding:12px 16px; min-height:0; flex:1; }
+    #panel-agent { background:#121720; }
+    .turns { overflow:auto; padding:12px 16px; width:100%; display:flex; flex-direction:column; gap:10px; }
+    .turn { border:1px solid #2b3342; border-radius:9px; background:#151a22; padding:8px 12px; }
+    .turn-head { display:flex; gap:10px; align-items:baseline; flex-wrap:wrap; font-size:12px; color:#8d9bad; }
+    .turn-head strong { color:#9ed6c7; font-size:12px; }
+    .turn-calls { display:flex; gap:6px; flex-wrap:wrap; margin-top:6px; }
+    .turn-call { font:11px/1.4 ui-monospace, SFMono-Regular, monospace; border:1px solid #39485c; background:#1b2230; color:#c7d4e4; border-radius:6px; padding:1px 7px; }
+    .turn-body { white-space:pre-wrap; margin-top:6px; color:#dfe7f0; }
+    .turn.partial { opacity:.85; border-style:dashed; }
+    #panel-native iframe { background:#11151b; width:100%; height:100%; border:0; }
+    #wallx-list { overflow:auto; padding:12px 16px; width:100%; }
+    .coverage { display:flex; flex-wrap:wrap; gap:6px; margin-bottom:12px; }
+    .chip { border:1px solid #3c6f62; background:#17372f; color:#c9f0e3; border-radius:999px; padding:2px 10px; font-size:12px; max-width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+    .chip.off { border-color:#6b4a48; background:#32201f; color:#f0c9c4; }
+    .call { border:1px solid #2f3847; border-radius:10px; margin:0 0 12px; padding:10px 12px; background:#151a22; }
+    .call header { height:auto; background:none; border:0; padding:0; display:flex; gap:10px; align-items:baseline; flex-wrap:wrap; }
+    .call .kind { font-weight:600; color:#9ed6c7; } .call .meta { color:#8d9bad; font-size:12px; }
+    .call .instruction { margin:6px 0; color:#dfe7f0; }
+    .thumbs { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:8px; margin:8px 0; }
+    .thumbs figure { margin:0; } .thumbs img { width:100%; height:110px; object-fit:contain; background:#05070a; border:1px solid #2b3342; border-radius:6px; }
+    .thumbs figcaption { font-size:11px; color:#93a1b3; }
+    .call pre { padding:8px; border:1px solid #2b3342; border-radius:6px; background:#10141a; font-size:12px; max-height:260px; }
+    #panel-telemetry { overflow:auto; }
+    .telemetry { padding:12px 16px; width:100%; display:grid; gap:12px; grid-template-columns:repeat(auto-fit,minmax(320px,1fr)); align-content:start; }
+    .card { border:1px solid #2f3847; border-radius:10px; background:#151a22; padding:10px 12px; min-width:0; }
+    .card h3 { margin:0 0 8px; font-size:13px; color:#9ed6c7; font-weight:600; display:flex; gap:8px; align-items:baseline; flex-wrap:wrap; }
+    .chart-card { grid-column:1/-1; }
+    .chart-controls { display:flex; gap:10px; flex-wrap:wrap; margin-bottom:6px; }
+    .seg { display:flex; border:1px solid #394252; border-radius:7px; overflow:hidden; }
+    .seg button { border:0; border-radius:0; background:#171c24; color:#a8b5c5; padding:3px 10px; font-size:12px; }
+    .seg button.on { background:#1f604f; color:#fff; }
+    #joint-chart { display:block; width:100%; height:210px; background:#0d1116; border:1px solid #232b37; border-radius:8px; }
+    .legend { display:flex; flex-wrap:wrap; gap:10px; font-size:11px; color:#a8b5c5; margin-top:6px; }
+    .legend i { display:inline-block; width:14px; height:2px; margin-right:4px; vertical-align:middle; }
+    .kv { display:grid; grid-template-columns:auto 1fr; gap:3px 10px; font-size:12px; color:#c6d2e0; }
+    .kv dt { color:#8795a8; } .kv dd { margin:0; font-variant-numeric:tabular-nums; text-align:right; }
+    .joints { width:100%; border-collapse:collapse; font-size:11px; font-variant-numeric:tabular-nums; }
+    .joints th { text-align:right; color:#8795a8; font-weight:500; padding:2px 3px; }
+    .joints th:first-child { text-align:left; }
+    .joints td { text-align:right; padding:2px 3px; border-top:1px solid #252d39; }
+    .joints td:first-child { text-align:left; color:#a9b6c7; }
+    .camtable { width:100%; border-collapse:collapse; font-size:11px; }
+    .camtable th, .camtable td { text-align:left; padding:3px 4px; border-top:1px solid #252d39; }
+    .camtable th { color:#8795a8; font-weight:500; }
+    .note { font-size:11px; color:#8795a8; margin:6px 0 0; }
+    .stale { color:#f0a08a; }
+    @media (max-width:900px) { .grid { grid-template-columns:1fr; } aside { border-right:0; border-bottom:1px solid #303846; } }
+  </style>
+</head>
+<body>
+  <header><strong>Uni Robot Agent</strong><span id="status" class="status" role="status">待命</span><a id="live" href="http://127.0.0.1:18840/live" target="_blank" rel="noopener" hidden>实机实时画面 ↗</a><a id="native" href="/" target="_blank">原生运行控制台 ↗</a></header>
+  <main class="grid">
+    <aside>
+      <h1>实机任务</h1>
+      <form id="task">
+        <fieldset><legend>运行模式</legend><div class="options">
+          <label><input type="radio" name="mode" value="test" checked> 自测版</label>
+          <label><input type="radio" name="mode" value="final"> 终测版</label>
+        </div><div id="mode-hint" class="muted">运行中可补充指令。</div></fieldset>
+        <label for="instruction">开场指令</label>
+        <textarea id="instruction" name="instruction" required placeholder="输入这轮要完成的实机任务"></textarea>
+        <details id="model-settings" open><summary>模型设置</summary>
+          <label for="provider">规划模型提供商</label>
+          <select id="provider" name="provider">
+            <option value="deepseek" selected>DeepSeek</option>
+            <option value="openai">OpenAI (ChatGPT)</option>
+          </select>
+          <label>模型名<input type="text" name="model" id="model" value="deepseek-flash" autocomplete="off" spellcheck="false" placeholder="deepseek-flash"></label>
+          <label for="effort">思考强度</label>
+          <select id="effort" name="reasoning_effort">
+            <option value="none">none · 不思考</option>
+            <option value="minimal">minimal</option>
+            <option value="low" selected>low · 默认</option>
+            <option value="medium">medium</option>
+            <option value="high">high</option>
+            <option value="xhigh">xhigh</option>
+            <option value="max">max</option>
+          </select>
+          <label>最大轮次<input type="number" name="max_turns" value="32" min="1" max="200" step="1"></label>
+          <p class="muted" id="effort-note">思考强度会原样转发给模型。越高越慢，但长任务决策更稳。</p>
+        </details>
+        <label><input type="checkbox" name="skill_writing"> 允许写入本机技能库</label>
+        <details id="credentials"><summary>连接凭证</summary>
+          <label id="planner-label">DeepSeek API Key<input type="password" name="planner" autocomplete="off"></label>
+          <label>WALL-X API Key<input type="password" name="wallx" autocomplete="off"></label>
+          <label>机器人 SSH 密码<input type="password" name="robot_password" autocomplete="off"></label>
+        </details>
+        <p class="muted" id="model-hint">启动后，规划模型将收到实机相机与状态。官方 Client 执行动作。</p>
+        <div class="actions"><button type="submit">启动实机任务</button><button type="button" id="stop" class="danger" hidden>停止任务</button></div>
+      </form>
+      <form id="steer" hidden>
+        <label for="supplement">补充指令</label>
+        <textarea id="supplement" required placeholder="Agent 会在下一次规划时收到"></textarea>
+        <button type="submit">发送补充指令</button>
+        <span id="queued" class="status" role="status"></span>
+      </form>
+      <div id="error" role="alert" hidden></div>
+    </aside>
+    <section class="workspace">
+      <section class="live">
+        <div class="live-head"><h2>实机画面</h2><span id="live-source" class="muted"></span><span id="live-state" class="muted"></span>
+          <label class="toggle">画面
+            <select id="live-mode">
+              <option value="24">实时推流</option>
+              <option value="0">关闭</option>
+            </select>
+          </label></div>
+        <div class="cams" id="cams">
+          <figure><img id="cam-front" alt="前置相机" data-camera="front"><figcaption id="cap-front">front</figcaption></figure>
+          <figure id="depth-figure" hidden><img id="cam-depth" alt="前置深度"><figcaption id="cap-depth">front depth · 越暖越近</figcaption></figure>
+          <figure><img id="cam-left_wrist" alt="左腕相机" data-camera="left_wrist"><figcaption id="cap-left_wrist">left_wrist</figcaption></figure>
+          <figure><img id="cam-right_wrist" alt="右腕相机" data-camera="right_wrist"><figcaption id="cap-right_wrist">right_wrist</figcaption></figure>
+        </div>
+      </section>
+      <section class="panels">
+        <nav class="tabs" role="tablist">
+          <button type="button" data-panel="agent" class="active">Agent 输出</button>
+          <button type="button" data-panel="wallx">WALL-X 发送数据<span id="wallx-badge" class="badge" hidden>0</span></button>
+          <button type="button" data-panel="telemetry">遥测</button>
+          <button type="button" data-panel="native">原生运行控制台</button>
+        </nav>
+        <div id="panel-agent" class="panel"><div id="turns" class="turns"><p class="muted">等待任务启动。</p></div></div>
+        <div id="panel-wallx" class="panel" hidden><div id="wallx-list"><p class="muted">尚无 WALL-X 调用记录。</p></div></div>
+        <div id="panel-telemetry" class="panel" hidden><div id="telemetry" class="telemetry">
+          <div class="card chart-card">
+            <h3>关节轨迹 <span id="chart-meta" class="note"></span></h3>
+            <div class="chart-controls">
+              <div class="seg" id="chart-arm"><button type="button" data-arm="left" class="on">左臂</button><button type="button" data-arm="right">右臂</button></div>
+              <div class="seg" id="chart-metric"><button type="button" data-metric="position" class="on">关节角</button><button type="button" data-metric="effort">力矩</button><button type="button" data-metric="velocity">角速度</button></div>
+              <label class="toggle" title="暂停后不再向机器人发关节查询"><input type="checkbox" id="joint-pause"> 暂停采样</label>
+            </div>
+            <canvas id="joint-chart" height="210"></canvas>
+            <div id="chart-legend" class="legend"></div>
+          </div>
+          <div id="telemetry-cards" style="display:contents"><p class="muted">尚无遥测数据。</p></div>
+        </div></div>
+        <div id="panel-native" class="panel" hidden><iframe id="monitor" src="/" title="Uni Robot Agent 原生运行控制台"></iframe></div>
+      </section>
+    </section>
+  </main>
+  <script>
+    const $ = id => document.getElementById(id);
+    const task = $('task'), steer = $('steer');
+    const cameras = ['front', 'left_wrist', 'right_wrist'];
+    const statuses = {idle:'待命', starting:'正在连接', running:'实机运行中', stopping:'正在停止', completed:'任务已结束', stopped:'已停止', error:'运行出错'};
+    let last = {}, locked = false, liveBase = null, liveFallback = {}, wallxCalls = 0;
+    let livePaused = false;
+    let liveMode = localStorage.getItem('liveMode') || '24';
+
+    function applyLiveMode() {
+      $('live-mode').value = liveMode;
+      const paused = liveMode === '0';
+      $('cams').classList.toggle('paused', paused);
+      if (paused) {
+        cameras.forEach(camera => { const img = $('cam-' + camera); img.removeAttribute('src'); });
+        $('cam-depth').removeAttribute('src');
+        $('live-source').textContent = '已关闭实时取图（不再占用机器人相机）';
+      } else {
+        cameras.forEach(camera => {
+          const img = $('cam-' + camera);
+          img.removeAttribute('src');
+          delete img.dataset.source;
+        });
+        $('cam-depth').removeAttribute('src');
+        attachLive();
+      }
+    }
+
+    const setError = message => { $('error').hidden = !message; $('error').textContent = message || ''; };
+    const setLocked = disabled => {
+      locked = disabled;
+      task.querySelectorAll('input,textarea,button').forEach(control => {
+        if (control.id !== 'stop') control.disabled = disabled;
+      });
+    };
+    const effortOptions = {
+      deepseek: [['none', 'none · 不思考'], ['minimal', 'minimal'], ['low', 'low · 默认'],
+                 ['medium', 'medium'], ['high', 'high'], ['xhigh', 'xhigh'], ['max', 'max']],
+      openai: [['minimal', 'minimal'], ['low', 'low · 默认'], ['medium', 'medium'], ['high', 'high']],
+    };
+    const providerDefaults = {
+      deepseek: {model: 'deepseek-flash', effort: 'low'},
+      openai: {model: 'gpt-5', effort: 'medium'},
+    };
+    function applyProvider() {
+      const provider = $('provider').value;
+      const effort = $('effort');
+      const previous = effort.value;
+      effort.innerHTML = effortOptions[provider]
+        .map(([value, text]) => '<option value="' + value + '">' + text + '</option>').join('');
+      const defaults = providerDefaults[provider];
+      effort.value = effortOptions[provider].some(([value]) => value === previous) && previous !== 'low'
+        ? previous : defaults.effort;
+      const model = $('model');
+      if (!model.value || Object.values(providerDefaults).some(entry => entry.model === model.value)) {
+        model.value = defaults.model;
+      }
+      $('planner-label').firstChild.textContent =
+        (provider === 'openai' ? 'OpenAI API Key' : 'DeepSeek API Key');
+      $('model-hint').textContent = '启动后，' + (provider === 'openai' ? 'ChatGPT' : 'DeepSeek')
+        + ' 将收到实机相机与状态。官方 Client 执行动作。';
+      $('effort-note').textContent = provider === 'openai'
+        ? 'OpenAI Responses 接口只接受 minimal / low / medium / high；其他值会自动就近映射。'
+        : '思考强度原样转发给 DeepSeek；越高越慢，但长任务决策更稳。';
+    }
+    $('provider').onchange = applyProvider;
+    applyProvider();
+
+    function modeHint() {
+      $('mode-hint').textContent = task.elements.mode.value === 'final'
+        ? '启动后由 Agent 全程接管，补充指令入口关闭。' : '运行中可补充指令，下一次规划时生效。';
+    }
+    task.querySelectorAll('input[name=mode]').forEach(input => input.addEventListener('change', modeHint));
+    $('live-mode').onchange = event => {
+      liveMode = event.target.value;
+      localStorage.setItem('liveMode', liveMode);
+      applyLiveMode();
+    };
+
+    function captureSrc(camera) {
+      return '/api/task/live.mjpg?camera=' + encodeURIComponent(camera) + '&t=' + Date.now();
+    }
+    function externalSrc(camera) {
+      return liveBase.replace(/\/$/, '') + '/live.mjpg?camera=' + encodeURIComponent(camera)
+        + '&fps=24&mode=stream&t=' + Date.now();
+    }
+    function attachLive() {
+      if (liveMode === '0') return;
+      cameras.forEach(camera => {
+        const img = $('cam-' + camera);
+        if (!img.dataset.bound) {
+          img.dataset.bound = '1';
+          img.addEventListener('error', () => {
+            if (img.src.startsWith('http') && !liveFallback[camera]) {
+              liveFallback[camera] = true;
+              img.src = captureSrc(camera);
+            }
+          });
+          img.addEventListener('load', () => {
+            const size = img.naturalWidth + '×' + img.naturalHeight;
+            const cap = $('cap-' + camera);
+            if (cap && img.naturalWidth) cap.textContent = camera + ' · ' + size;
+          });
+        }
+      });
+      cameras.forEach(camera => {
+        const img = $('cam-' + camera);
+        if (!img.getAttribute('src') || img.dataset.source !== 'live') {
+          img.dataset.source = 'live';
+          img.src = liveBase && !liveFallback[camera] ? externalSrc(camera) : captureSrc(camera);
+        }
+      });
+      $('live-source').textContent = liveBase
+        ? '只读 SDK 实时推流（18840，源帧率） · 页内按 24 fps 抽取'
+        : '本次任务抓拍帧（官方 Client 观测）';
+      if (liveBase) {
+        const depth = $('cam-depth');
+        depth.onerror = () => { $('depth-figure').hidden = true; };
+        depth.onload = () => {
+          $('depth-figure').hidden = false;
+          $('cap-depth').textContent = 'front depth · ' + depth.naturalWidth + '×' + depth.naturalHeight + ' · 越暖越近';
+        };
+        depth.src = liveBase.replace(/\/$/, '') + '/depth.mjpg?camera=front&fps=10&t=' + Date.now();
+      }
+    }
+
+    function renderWallx(calls) {
+      const list = $('wallx-list');
+      if (!calls.length) { list.innerHTML = '<p class="muted">尚无 WALL-X 调用记录。</p>'; return; }
+      const latest = calls[0];
+      const chips = [];
+      const images = Object.keys(latest.images || {});
+      chips.push('<span class="chip">RGB ' + images.length + ' 路 JPEG ✓</span>');
+      if ((latest.state_keys || []).length) chips.push('<span class="chip">state: ' + latest.state_keys.join(' / ') + ' ✓</span>');
+      const extras = latest.extra_state_keys || [];
+      if (extras.length) chips.push('<span class="chip">extra_state: ' + extras.join(' / ') + ' ✓</span>');
+      chips.push(latest.depth_sent
+        ? '<span class="chip">深度 ✓ 已随 WALL-X 请求发送</span>'
+        : '<span class="chip off">深度 — WALL-X 同步接口只收三路 RGB JPEG</span>');
+      const body = latest.return_body || {};
+      chips.push('<span class="chip off">机身动作 ' + Object.entries(body).map(([k, v]) => k + '=' + v).join(', ') + '</span>');
+      const intro = '<div class="coverage">' + chips.join('') + '</div>'
+        + '<p class="muted">WALL-X 同步接口的 observation 只有 front / left_wrist / right_wrist 三路 JPEG，'
+        + '没有深度字段；机载深度图只在头相机（16 位 PNG，ROS compressedDepth），控制台单独显示，不进入 WALL-X。'
+        + 'state 里若带 head_pose / lift / car_pose 会原样转发，return_body 只是关掉这些部位的动作回包。</p>';
+      const cards = calls.map(call => {
+        const when = new Date(call.time * 1000).toLocaleTimeString();
+        const kind = {agent_vla:'Agent → WALL-X', preview:'WALL-X 预览', observation:'Client 观测转发'}[call.kind] || call.kind;
+        const thumbs = Object.entries(call.images || {}).filter(([, meta]) => meta.url).map(([name, meta]) =>
+          '<figure><img src="' + meta.url + '" alt="' + name + '"><figcaption>' + name + ' · '
+          + (meta.size ? meta.size[0] + '×' + meta.size[1] : '?') + ' · ' + Math.round((meta.bytes || 0) / 1024) + ' KB</figcaption></figure>'
+        ).join('');
+        const rows = call.reply && call.reply.rows ? JSON.stringify(call.reply.rows) : '';
+        const grip = call.reply && call.reply.gripper_first ? JSON.stringify(call.reply.gripper_first) : '';
+        const detail = JSON.stringify({state: call.state, extra_state: call.extra_state,
+                                       return_body: call.return_body, embodiment: call.embodiment,
+                                       normalization: call.normalization}, null, 2);
+        return '<article class="call"><header><span class="kind">#' + call.index + ' ' + kind + '</span>'
+          + '<span class="meta">' + when + ' · ' + call.latency_ms + ' ms</span></header>'
+          + '<div class="instruction">' + (call.instruction || '<span class="muted">（无 instruction）</span>') + '</div>'
+          + (thumbs ? '<div class="thumbs">' + thumbs + '</div>' : '')
+          + '<div class="meta">' + (rows ? '回包帧数 ' + rows : '')
+          + (grip ? ' · 夹爪首值 ' + grip : '')
+          + (call.reply && call.reply.error ? ' · 错误 ' + call.reply.error : '') + '</div>'
+          + '<details><summary>发送的 state / extra_state / return_body</summary><pre>' + detail + '</pre></details>'
+          + '</article>';
+      }).join('');
+      list.innerHTML = intro + cards;
+    }
+    async function refreshWallx() {
+      try {
+        const response = await fetch('/api/task/wallx');
+        if (response.ok) renderWallx(await response.json());
+      } catch (error) { /* the SSE reconnect will retry */ }
+    }
+
+    // ---- telemetry -----------------------------------------------------
+    const palette = ['#6ec6ff', '#ffb86b', '#8bd17c', '#ff8fa3', '#c39bff', '#5fd7c8'];
+    const chart = {arm: 'left', metric: 'position', samples: [], cursor: 0, hz: 0, missed: 0};
+    let telemetryTimer = null, jointTimer = null, drawQueued = false;
+
+    const fmt = (value, digits = 3) =>
+      (typeof value === 'number' && Number.isFinite(value)) ? value.toFixed(digits) : '—';
+
+    function chartValues(sample) {
+      const entry = (chart.arm === 'left' ? sample.L : sample.R) || {};
+      const key = {position: 'p', effort: 'e', velocity: 'v'}[chart.metric] || 'p';
+      const values = entry[key];
+      return Array.isArray(values) ? values : null;
+    }
+
+    function chartSeries() {
+      const series = [];
+      for (let j = 0; j < 6; j++) series.push({label: 'J' + (j + 1), color: palette[j], values: []});
+      const samples = chart.samples;
+      // Decimate only for drawing; the buffer itself keeps every sample.
+      const step = Math.max(1, Math.floor(samples.length / 1400));
+      for (let i = 0; i < samples.length; i += step) {
+        const values = chartValues(samples[i]);
+        if (!values) continue;
+        for (let j = 0; j < 6; j++) {
+          if (Number.isFinite(values[j])) series[j].values.push(values[j]);
+        }
+      }
+      return series;
+    }
+
+    function drawChart() {
+      const canvas = $('joint-chart');
+      if (!canvas) return;
+      const dpr = window.devicePixelRatio || 1;
+      const width = Math.max(240, canvas.clientWidth || 600);
+      const height = 210;
+      if (canvas.width !== Math.round(width * dpr) || canvas.height !== Math.round(height * dpr)) {
+        canvas.width = Math.round(width * dpr);
+        canvas.height = Math.round(height * dpr);
+      }
+      const ctx = canvas.getContext('2d');
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.clearRect(0, 0, width, height);
+      const series = chartSeries();
+      $('chart-legend').innerHTML = series.map(s =>
+        '<span><i style="background:' + s.color + '"></i>' + s.label + '</span>').join('');
+      const units = {position: 'rad', effort: 'N·m', velocity: 'rad/s'}[chart.metric] || '';
+      const label = {position: '关节角', effort: '关节力矩', velocity: '角速度'}[chart.metric] || '';
+      let min = Infinity, max = -Infinity, count = 0;
+      for (const s of series) for (const v of s.values) {
+        if (!Number.isFinite(v)) continue;
+        min = Math.min(min, v); max = Math.max(max, v); count += 1;
+      }
+      if (!count) {
+        $('chart-meta').textContent = chart.samples.length
+          ? '暂无可绘制的 ' + label + ' 采样' : '等待机器人遥测';
+        return;
+      }
+      if (max - min < 1e-6) max = min + 1;
+      const pad = (max - min) * 0.08;
+      min -= pad; max += pad;
+      const left = 46, right = 8, top = 8, bottom = 16;
+      const plotW = width - left - right, plotH = height - top - bottom;
+      ctx.font = '10px ui-monospace, SFMono-Regular, monospace';
+      ctx.lineWidth = 1;
+      for (let i = 0; i <= 4; i++) {
+        const y = top + plotH * i / 4;
+        ctx.strokeStyle = '#232b37';
+        ctx.beginPath(); ctx.moveTo(left, y); ctx.lineTo(left + plotW, y); ctx.stroke();
+        ctx.fillStyle = '#7f8da0';
+        ctx.fillText((max - (max - min) * i / 4).toFixed(2), 4, y + 3);
+      }
+      const total = series[0].values.length;
+      ctx.lineJoin = 'round';
+      for (const s of series) {
+        if (s.values.length < 2) continue;
+        ctx.strokeStyle = s.color;
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        s.values.forEach((v, i) => {
+          const x = left + plotW * (i / (total - 1));
+          const y = top + plotH * (1 - (v - min) / (max - min));
+          if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+        });
+        ctx.stroke();
+      }
+      const last = series[0].values[series[0].values.length - 1];
+      $('chart-meta').textContent = (chart.arm === 'left' ? '左臂' : '右臂') + ' · ' + label
+          + ' / ' + units + ' · ' + total + ' 个点'
+          + (chart.hz ? ' · ' + chart.hz + ' Hz' : '')
+          + (chart.mode === 'stream' ? '（推流）' : (chart.mode === 'poll' ? '（轮询）' : ''))
+          + ' · J1 最新 ' + fmt(last) + ' ' + units;
+    }
+
+    function jointTable(entry, fallbackNames) {
+      if (!entry) return '<p class="note">无数据</p>';
+      const pos = entry.position || [], vel = entry.velocity || [], eff = entry.effort || [];
+      const names = (entry.names && entry.names.length ? entry.names : fallbackNames) || [];
+      const rows = Math.max(pos.length, vel.length, eff.length);
+      if (!rows) return '<p class="note">无数据</p>';
+      let html = '';
+      for (let i = 0; i < rows; i++) {
+        html += '<tr><td>' + (names[i] || ('J' + (i + 1))) + '</td><td>' + fmt(pos[i])
+          + '</td><td>' + fmt(vel[i]) + '</td><td>' + fmt(eff[i], 2) + '</td></tr>';
+      }
+      return '<table class="joints"><thead><tr><th>关节</th><th>位置 rad</th><th>速度 rad/s</th>'
+        + '<th>力矩 N·m</th></tr></thead><tbody>' + html + '</tbody></table>';
+    }
+
+    function motorTable(motors, side) {
+      const entry = motors && motors[side];
+      if (!entry) return '<p class="note">本次观测没有该臂的电机通道</p>';
+      const current = entry.current || [], dev = entry.deviation || [],
+            torque = entry.external_torque || [];
+      let html = '';
+      for (let i = 0; i < current.length; i++) {
+        html += '<tr><td>J' + (i + 1) + '</td><td>' + fmt(current[i], 2) + '</td><td>'
+          + fmt(dev[i], 3) + '</td><td>' + fmt(torque[i], 2) + '</td></tr>';
+      }
+      if (!html) return '<p class="note">本次观测没有该臂的电机通道</p>';
+      return '<table class="joints"><thead><tr><th>关节</th><th>电流 A</th><th>跟随偏差 rad</th>'
+        + '<th>外力矩 N·m</th></tr></thead><tbody>' + html + '</tbody></table>';
+    }
+
+    function calibrationCard(cal) {
+      if (!cal || !cal.available) {
+        return '<p class="note">' + ((cal && cal.reason) || '暂无内参') + '</p>';
+      }
+      let rows = '';
+      for (const [name, values] of Object.entries(cal.cameras || {})) {
+        rows += '<tr><td>' + name + '</td><td>' + fmt(values.fx, 1) + '</td><td>'
+          + fmt(values.fy, 1) + '</td><td>' + fmt(values.cx, 1) + '</td><td>'
+          + fmt(values.cy, 1) + '</td></tr>';
+      }
+      return '<table class="camtable"><thead><tr><th>相机</th><th>fx</th><th>fy</th><th>cx</th>'
+        + '<th>cy</th></tr></thead><tbody>' + rows + '</tbody></table>'
+        + '<p class="note">来源：' + (cal.source || '机端 calibration 目录') + '</p>';
+    }
+
+    function renderTelemetry(data) {
+      const task = data.task || {};
+      const system = data.system && data.system.available !== false ? data.system : null;
+      const motors = task.motors || {};
+      const sys = (system && system.system) || null;
+      const battery = sys && Number.isFinite(sys.battery_percent) ? sys.battery_percent : null;
+      const hz = system && Number.isFinite(system.joint_hz) && system.joint_hz
+        ? system.joint_hz : chart.hz;
+      chart.hz = hz || chart.hz;
+      const cards = [];
+      for (const side of ['left', 'right']) {
+        const name = side === 'left' ? '左臂' : '右臂';
+        const arm = system && system.arms ? system.arms[side] : null;
+        cards.push('<div class="card"><h3>' + name + ' 关节'
+          + (hz ? '（' + hz + ' Hz）' : '')
+          + (arm && arm.gripper_raw !== undefined ? ' <span class="note">夹爪原始值 ' + fmt(arm.gripper_raw, 3) + '</span>' : '')
+          + '</h3>' + jointTable(arm, null) + '</div>');
+      }
+      for (const side of ['left', 'right']) {
+        const name = side === 'left' ? '左臂' : '右臂';
+        cards.push('<div class="card"><h3>' + name + ' 电机通道（随观测）</h3>'
+          + motorTable(motors, side) + '</div>');
+      }
+      cards.push('<div class="card"><h3>整机</h3><dl class="kv">'
+        + '<dt>电量</dt><dd>' + (battery === null ? '—' : fmt(battery, 0) + ' %') + '</dd>'
+        + '<dt>CPU</dt><dd>' + (sys ? fmt(sys.cpu_percent, 1) + ' %' : '—') + '</dd>'
+        + '<dt>内存</dt><dd>' + (sys ? fmt(sys.memory_mb / 1024, 2) + ' GB' : '—') + '</dd>'
+        + '<dt>计算核心温度</dt><dd>' + (sys ? fmt(sys.core_temp_c, 1) + ' °C' : '—') + '</dd>'
+        + '<dt>关节采样率</dt><dd>' + (hz ? hz + ' Hz' : '—') + '</dd>'
+        + '<dt>丢帧</dt><dd>' + (chart.missed || 0) + '</dd>'
+        + '<dt>观测版本</dt><dd>' + (task.state_version === undefined ? '—' : task.state_version) + '</dd>'
+        + '<dt>原生步数</dt><dd>' + (task.native_steps === undefined ? '—' : task.native_steps) + '</dd>'
+        + '</dl><p class="note">SDK 不暴露电机温度；这里只有计算核心温度，不编造。</p></div>');
+      cards.push('<div class="card"><h3>相机内参</h3>'
+        + calibrationCard(data.calibration) + '</div>');
+      $('telemetry-cards').innerHTML = cards.join('');
+    }
+
+    async function refreshTelemetry() {
+      try {
+        const response = await fetch('/api/task/telemetry');
+        if (response.ok) renderTelemetry(await response.json());
+      } catch (error) { /* retry on the next tick */ }
+    }
+
+    // High-rate joint samples: incremental fetch, local ring buffer.
+    async function refreshJoints() {
+      try {
+        const response = await fetch('/api/task/telemetry/joints?since=' + chart.cursor);
+        if (!response.ok) return;
+        const data = await response.json();
+        if (Number.isFinite(data.hz) && data.hz) chart.hz = data.hz;
+        if (Number.isFinite(data.missed)) chart.missed = data.missed;
+        chart.callMs = data.call_ms;
+        chart.mode = data.mode;
+        chart.streamHz = data.stream_hz;
+        const fresh = data.samples || [];
+        if (fresh.length) {
+          chart.samples.push(...fresh);
+          chart.cursor = fresh[fresh.length - 1].s;
+          const keep = Math.max(600, Math.round((chart.hz || 20) * 120));
+          if (chart.samples.length > keep) chart.samples.splice(0, chart.samples.length - keep);
+          if (!drawQueued) {
+            drawQueued = true;
+            requestAnimationFrame(() => { drawQueued = false; drawChart(); });
+          }
+        }
+        $('chart-meta').title = '关节查询往返 ' + (chart.callMs || 0) + ' ms';
+      } catch (error) { /* retry on the next tick */ }
+    }
+
+    function setTelemetryPolling(on) {
+      if (telemetryTimer) { clearInterval(telemetryTimer); telemetryTimer = null; }
+      if (jointTimer) { clearInterval(jointTimer); jointTimer = null; }
+      if (on) {
+        refreshTelemetry();
+        refreshJoints();
+        telemetryTimer = setInterval(refreshTelemetry, 1000);
+        jointTimer = setInterval(refreshJoints, 150);
+      }
+    }
+
+    $('joint-pause').onchange = async event => {
+      const paused = event.target.checked;
+      try {
+        await fetch('/api/task/telemetry/joints/pause?paused=' + paused, {method: 'POST'});
+      } catch (error) { /* the sampler stops by itself when the tab closes */ }
+    };
+
+    document.querySelectorAll('#chart-arm button').forEach(button => {
+      button.addEventListener('click', () => {
+        document.querySelectorAll('#chart-arm button').forEach(other => other.classList.toggle('on', other === button));
+        chart.arm = button.dataset.arm;
+        drawChart();
+      });
+    });
+    document.querySelectorAll('#chart-metric button').forEach(button => {
+      button.addEventListener('click', () => {
+        document.querySelectorAll('#chart-metric button').forEach(other => other.classList.toggle('on', other === button));
+        chart.metric = button.dataset.metric;
+        drawChart();
+      });
+    });
+    window.addEventListener('resize', () => drawChart());
+
+    document.querySelectorAll('.tabs button').forEach(button => {
+      button.addEventListener('click', () => {
+        document.querySelectorAll('.tabs button').forEach(other => other.classList.toggle('active', other === button));
+        ['agent', 'wallx', 'telemetry', 'native'].forEach(name => { $('panel-' + name).hidden = name !== button.dataset.panel; });
+        if (button.dataset.panel === 'wallx') {
+          $('wallx-badge').hidden = true;
+          refreshWallx();
+        }
+        if (button.dataset.panel === 'telemetry') {
+          setTelemetryPolling(true);
+          requestAnimationFrame(drawChart);
+        } else {
+          setTelemetryPolling(false);
+        }
+      });
+    });
+
+    function renderTurns(turns, partial, active) {
+      const box = $('turns');
+      if (!turns.length && !partial) {
+        box.innerHTML = '<p class="muted">' + (active ? '等待 Agent 的第一条公开输出…' : '等待任务启动。') + '</p>';
+        return;
+      }
+      const follow = box.scrollHeight - box.clientHeight - box.scrollTop < 60;
+      const blocks = turns.map(turn => {
+        const when = turn.time ? new Date(turn.time * 1000).toLocaleTimeString() : '';
+        const calls = (turn.calls || []).map(name => '<span class="turn-call">' + name + '</span>').join('');
+        const operator = (turn.operator || []).length
+          ? '<span class="turn-call" style="border-color:#6b5a2f;background:#2b2517;color:#e6d6a8">操作员补充</span>' : '';
+        return '<article class="turn"><div class="turn-head"><strong>第 ' + turn.turn + ' 轮</strong>'
+          + (when ? '<span>' + when + '</span>' : '')
+          + (turn.model ? '<span>' + turn.model + '</span>' : '')
+          + (turn.effort ? '<span>思考 ' + turn.effort + '</span>' : '')
+          + (turn.observation !== null && turn.observation !== undefined ? '<span>观测 v' + turn.observation + '</span>' : '')
+          + operator + '</div>'
+          + (calls ? '<div class="turn-calls">' + calls + '</div>' : '')
+          + (turn.text ? '<div class="turn-body">' + escapeHtml(turn.text) + '</div>' : '')
+          + '</article>';
+      }).join('');
+      const stream = partial
+        ? '<article class="turn partial"><div class="turn-head"><strong>第 ' + (turns.length + 1) + ' 轮</strong>'
+          + '<span>接收中…</span></div><div class="turn-body">' + escapeHtml(partial) + '</div></article>'
+        : '';
+      box.innerHTML = blocks + stream;
+      if (follow) box.scrollTop = box.scrollHeight;
+    }
+
+    function escapeHtml(text) {
+      return String(text).replace(/[&<>]/g, ch => ({'&':'&amp;','<':'&lt;','>':'&gt;'}[ch]));
+    }
+
+    function render(state) {
+      $('status').textContent = statuses[state.status] || state.status;
+      if (state.provider) {
+        $('provider').value = state.provider;
+        $('model').value = state.model || providerDefaults[state.provider].model;
+        $('effort').value = state.reasoning_effort || providerDefaults[state.provider].effort;
+      }
+      const active = ['starting','running','stopping'].includes(state.status);
+      setLocked(active);
+      $('stop').hidden = !['starting','running'].includes(state.status);
+      $('stop').disabled = state.status === 'stopping';
+      steer.hidden = state.status !== 'running' || state.mode !== 'test';
+      if (state.status === 'error') setError(state.error || '任务未完成。');
+      if (state.status === 'idle' && !state.configured) $('credentials').open = true;
+      if (state.live_base && state.live_base !== liveBase) { liveBase = state.live_base; }
+      if (state.live_url) { $('live').href = state.live_url; $('live').hidden = false; }
+      if (state.run_url && state.run_url !== last.run_url) {
+        $('monitor').src = state.run_url;
+        $('native').href = state.run_url;
+      }
+      if (state.live) {
+        const info = state.live;
+        const joints = info.arms && info.arms.left && info.arms.left.joints ? info.arms.left.joints.length : 0;
+        const extras = info.extra_state_keys || (info.extra_state ? Object.keys(info.extra_state) : []);
+        const body = info.body ? Object.keys(info.body) : [];
+        $('live-state').textContent = '观测 v' + (info.state_version ?? '?')
+          + (joints ? ' · 关节 ' + joints + '×2' : '')
+          + (extras.length ? ' · ' + extras.length + ' 个电机通道' : '')
+          + (body.length ? ' · 机身 ' + body.join('/') : '')
+          + (info.cameras_have_depth ? ' · 深度 ✓' : ' · 深度 —');
+      }
+      if (typeof state.frame_age === 'number') {
+        const stale = state.frame_age > 3;
+        $('live-state').classList.toggle('stale', stale);
+        $('live-state').title = stale ? '最近一帧已 ' + state.frame_age + ' 秒未更新' : '';
+      }
+      if (state.turns !== last.turns || state.partial !== last.partial || state.id !== last.id) {
+        renderTurns(state.turns || [], state.partial || '', active);
+      }
+      const count = state.wallx_calls || 0;
+      if (count !== wallxCalls) {
+        wallxCalls = count;
+        $('wallx-badge').textContent = String(count);
+        $('wallx-badge').hidden = count === 0 || !$('panel-wallx').hidden;
+        if (!$('panel-wallx').hidden) refreshWallx();
+      }
+      last = state;
+    }
+
+    async function post(url, data) {
+      const response = await fetch(url, {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(data)});
+      const body = await response.json();
+      if (!response.ok) {
+        const detail = body.detail;
+        throw new Error(typeof detail === 'string' ? detail
+          : Array.isArray(detail) && detail.length ? (detail[0].msg || '请检查输入。') : '请检查输入。');
+      }
+      return body;
+    }
+    task.onsubmit = async event => {
+      event.preventDefault(); if (locked) return;
+      const data = Object.fromEntries(new FormData(task));
+      data.skill_writing = Boolean(data.skill_writing);
+      setError(''); setLocked(true);
+      try {
+        render(await post('/api/task', data));
+        task.querySelectorAll('input[type=password]').forEach(input => input.value = '');
+        $('credentials').open = false;
+      } catch (error) { setLocked(false); setError(error.message); }
+    };
+    $('stop').onclick = async () => {
+      $('stop').disabled = true; setError('');
+      try { render(await post('/api/task/stop', {})); }
+      catch (error) { setError(error.message); }
+    };
+    steer.onsubmit = async event => {
+      event.preventDefault(); const field = $('supplement');
+      try {
+        await post('/api/task/steer', {instruction:field.value});
+        field.value = ''; $('queued').textContent = '已排队';
+      } catch (error) { setError(error.message); }
+    };
+    const events = new EventSource('/api/task/events');
+    events.onmessage = event => {
+      const state = JSON.parse(event.data);
+      const first = !last.id;
+      render(state);
+      if (first) applyLiveMode();
+    };
+    events.onerror = () => { $('status').textContent = '正在重连…'; };
+  </script>
+</body>
+</html>

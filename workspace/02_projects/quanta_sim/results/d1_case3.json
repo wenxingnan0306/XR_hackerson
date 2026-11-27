@@ -1,0 +1,30 @@
+{
+  "task_success": true,
+  "score": {
+    "task": "D1",
+    "case": 3,
+    "score": 10.0,
+    "criteria": {
+      "A_list_correct": 4.5,
+      "B_list_correct": 4.5,
+      "table_not_disturbed": 1.0
+    },
+    "A": {
+      "screw_box": 1,
+      "driver_box": 1,
+      "tape": 2,
+      "scissors": 2,
+      "pliers": 2
+    },
+    "B": {
+      "screw_box": 1,
+      "driver_box": 1,
+      "tape": 2,
+      "scissors": 2,
+      "pliers": 2
+    },
+    "success": true
+  },
+  "native_steps": 580,
+  "reason": "session_finished"
+}

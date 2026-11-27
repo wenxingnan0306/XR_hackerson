@@ -1,0 +1,63 @@
+{
+  "metadata": {
+    "model": "<not advertised>",
+    "model_version": "<not advertised>",
+    "env": "x2robot",
+    "action_horizon": 32,
+    "row_dt_s": 0.0337,
+    "trained_max_inference_delay": 4
+  },
+  "reply": {
+    "elapsed_s": 0.267,
+    "embodiment": "quanta_x1_pro/gripper-g",
+    "horizon": 32,
+    "left_first_position": [
+      0.73974,
+      0.26836,
+      0.68994
+    ],
+    "left_first_gripper": 1.4399,
+    "right_first_position": [
+      0.73617,
+      -0.26364,
+      0.68777
+    ],
+    "server_timing": {
+      "infer_ms": 68.70917999185622,
+      "pure_infer_ms": 68.6251011211425,
+      "queue_wait_ms": 0.004230998456478119,
+      "active_robots": 3
+    }
+  },
+  "task": "D1",
+  "case": 1,
+  "dry_run": false,
+  "execution": {
+    "frames": 8,
+    "score": {
+      "task": "D1",
+      "case": 1,
+      "score": 0.0,
+      "criteria": {
+        "A_screw_box": 0.0,
+        "A_tape": 0.0,
+        "A_no_extra": 0.0
+      },
+      "A": {
+        "screw_box": 0,
+        "driver_box": 0,
+        "tape": 0,
+        "scissors": 0,
+        "pliers": 0
+      },
+      "B": {
+        "screw_box": 0,
+        "driver_box": 0,
+        "tape": 0,
+        "scissors": 0,
+        "pliers": 0
+      },
+      "success": false
+    }
+  }
+}

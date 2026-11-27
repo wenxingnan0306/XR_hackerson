@@ -1,0 +1,124 @@
+/* Readability overlay for the URA run console (Chinese).
+ *
+ * Loaded after styles.css, so these rules only override typography and
+ * contrast.  Changes:
+ *   - a bold sans-serif stack that has real Chinese glyphs on Windows and macOS;
+ *   - larger body and label sizes with a higher line-height;
+ *   - labels use 700 weight instead of the upstream 500/550, and muted text is
+ *     lightened so it stays readable on the dark background.
+ * Nothing here changes layout structure, so the console's own JS keeps working.
+ */
+
+:root {
+  --muted: #b3bdc9;
+  --text: #f2f5f8;
+  --line: #39414b;
+  --sans: "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC",
+          "Noto Sans SC", "Source Han Sans SC", "Hiragino Sans GB",
+          "Segoe UI", system-ui, sans-serif;
+  --mono: "Cascadia Mono", "Microsoft YaHei UI", Consolas,
+          "Noto Sans Mono CJK SC", ui-monospace, monospace;
+}
+
+body {
+  font: 700 15px/1.65 var(--sans);
+  letter-spacing: 0.01em;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+/* Tool names, identifiers and timings read fine in mono, but must stay bold. */
+code, pre, .run-path, .tool-time, .frame-info, .playback-time {
+  font-family: var(--mono);
+  font-weight: 600;
+}
+
+/* Headings and section labels: heavier and tighter. */
+h1, h2 {
+  font-weight: 800;
+  letter-spacing: 0.015em;
+}
+
+.eyebrow,
+.metric-label,
+.section-number,
+.queue-label,
+.batch-title,
+.tool-state,
+.local-label,
+.legend,
+.subtle,
+.metric-sub,
+.card-stats,
+.empty,
+footer {
+  font-weight: 700;
+}
+
+.eyebrow,
+.metric-label,
+.section-number,
+.queue-label,
+.local-label,
+.legend {
+  letter-spacing: 0.08em;
+}
+
+/* Numbers that carry the state of the run should be unmistakable. */
+.metric-value {
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.01em;
+}
+
+.tool-name {
+  font-weight: 800;
+}
+
+/* Slightly larger hit targets and clearer focus for keyboard use. */
+button,
+select,
+input {
+  font-weight: 700;
+}
+
+button:focus-visible,
+select:focus-visible,
+input:focus-visible,
+summary:focus-visible,
+.tool:focus-visible {
+  outline: 2px solid var(--blue);
+  outline-offset: 2px;
+}
+
+/* The instructions and tool arguments are the densest text on the page. */
+.tool-body,
+.tool-body pre,
+.console .tool-body {
+  font-size: 13.5px;
+  line-height: 1.7;
+  font-weight: 600;
+}
+
+/* Keep the muted text readable but still visibly secondary. */
+.metric-sub,
+.card-stats,
+.empty,
+p {
+  color: #c2ccd8;
+}
+
+/* Status chips advertise state; make them bold rather than thin. */
+.status,
+.tag,
+.frame-badge,
+.batch-button {
+  font-weight: 800;
+  letter-spacing: 0.02em;
+}
+
+@media (max-width: 900px) {
+  body {
+    font-size: 14.5px;
+  }
+}

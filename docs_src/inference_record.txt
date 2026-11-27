@@ -1,0 +1,301 @@
+﻿
+量子一号Pro 推理录制与三路相机
+robot client 镜像：v00.13.16_bright满足Wallx API + 推理教程文档对应版本
+
+此文档实现内容：
+三路相机观测网页端
+推理录制
+
+1. 三路相机网页
+浏览器打开 http://<机器IP>/xr/config/ex001-cam3.html，即可看到机器三路画面
+上方为主视角，下方为左、右手腕视角。右侧显示推理状态、录制状态和本次推理指令。
+「本机录制」列出机器上已封包的 bag 及完整路径
+「查看录制」三路同步回放
+「删除」需在确认框中确认，删除后无法恢复
+
+点击「查看录制」后的回放窗口：
+
+2. 推理时录制（--record）
+位置：宿主机 /home/xr/bagfiles/bags_local/
+完整推理命令见Wallx API + 推理教程
+这里是在推理命令后加上了 --record
+1. 登录机器并进入 client 容器
+
+Plain Text
+ssh xr@<机器IP>
+docker exec -it ex001_client-robot_client-1 bash
+ | 
+
+2. 在原来的推理命令末尾加 --record（不加就只推理、不录制）
+
+JSON
+bash /opt/xr/bot/x2robot_client/share/x2robot_client/scripts/start_ex001.sh \
+  --attach \
+  --model-address Address（需要替换） \
+  --infer-type sync \
+  --instruction "put the spoon into the bowl" \
+  --embodiment quanta_x1_pro/gripper-g \
+  --return-body '{"car_pose":false,"head_pose":false,"lift":false}' \
+  --infer-params '{"action_horizon":32,"control_dt":0.005,"interpolate_multiplier":7,"async_params":{"algorithm":"sync","api_key":"<API_KEY>"}}' \
+  --home-on-stop \
+  --record --bag-name "指令"
+ | 
+
+完整推理命令见Wallx API + 推理教程
+3. 结束：在同一终端按一次 Ctrl+C，脚本依次停止推理、结束录制并封包；带 --home-on-stop 时，封包后再回零。
+包名：默认用 --instruction 命名，也可加 --bag-name "勺子入碗" 指定短名称，格式为 script_infer_<标签>_<日期>_<时间>_<随机后缀>.tar。
+位置：宿主机 /home/xr/bagfiles/bags_local/，旁边有同名 .json。终端最后会打印完整路径，网页右侧列表几秒内出现。
+录制在推理开始前启动；recorder 正在录别的包时，脚本不会启动。
+推理中 recorder 取消了录制（例如机器人静止约 30 秒）时，只打印 WARN，不会停下推理。
+停止时提示 /master_left_gripper、/master_right_gripper 无数据：推理时不接主手，属正常现象。
+
+Plain Text
+ls -lht /home/xr/bagfiles/bags_local | head
+ | 
+
+3. 两个终端手动录制
+位置：宿主机 /home/xr/bagfiles/bags_local/
+适用于未升级 client 镜像的机器。
+终端 A 进入录制容器并开始录制
+（保留终端 A，停止时要用同一个 $bag）：
+
+Bash
+docker exec -it ex001-recorder-1 bash
+ | 
+
+Bash
+source /opt/xr/bot/setup.bash
+
+bag="spoon_$(date +%Y%m%d_%H%M%S)"
+echo "$bag"
+ros2 service call /bag_recorder/recorder_act protocol/srv/RecorderAct \
+  "{act: 1, bag_name: '$bag', bag_process_mode: 1}"
+ | 
+
+终端 B 启动推理：看到终端 A 返回 res=True 后，照常运行原推理命令（不加 --record），结束时按 Ctrl+C 并等脚本退出。
+终端 A 停止录制并封包：
+
+Plain Text
+ros2 service call /bag_recorder/recorder_act protocol/srv/RecorderAct \
+  "{act: 3, bag_name: '$bag', bag_process_mode: 1}"
+ | 
+
+act: 1 开始，act: 3 停止；bag_process_mode: 1 只存本地，改成 0 会自动上传。
+开始和停止由同一人操作。机器人静止约 30 秒 recorder 会取消录制，建议模型初始化完成、准备动作时再开录。
+
+4. bag包解析
+路径位于宿主机 /home/xr/bagfiles/bags_local/ 
+推荐做法：把包拷到自己电脑，用下面的 parse_bag.py 一条命令转成视频和 CSV。
+
+注意个人电脑磁盘空间及机器磁盘空间大小，及时清理掉旧的bag包
+ | 
+
+脚本不需要安装 ROS，Mac / Windows / Linux 都能跑；也可以直接交给你自己的 agent 完成。
+1. 拷出录制包
+
+Plain Text
+scp xr@<机器IP>:/home/xr/bagfiles/bags_local/<包名>.tar .
+ | 
+
+2. 交给 agent 解析
+把 parse_bag.py（见 4.5）和 .tar 放在同一个目录，把下面这段提示词复制给你的 agent：
+
+Plain Text
+我有一个机器人录制的 bag 包 <包名>.tar 和解析脚本 parse_bag.py，都在当前目录。请帮我解析：
+1. 建一个 Python 虚拟环境，安装依赖：pip install mcap mcap-ros2-support zstandard imageio-ffmpeg
+2. 运行：python parse_bag.py <包名>.tar
+3. 完成后告诉我：
+   - 包的时长和每个话题的条数（看 summary.txt）
+   - 每路相机的视频路径（videos/ 目录，可以直接用播放器打开）
+   - 导出了哪些 CSV（csv/ 目录），以及 joint_states.csv 的前几行
+如果报错，把报错原文给我看，不要修改脚本的逻辑。
+ | 
+
+不用 agent 也可以自己执行：
+
+Plain Text
+pip install mcap mcap-ros2-support zstandard imageio-ffmpeg
+python parse_bag.py <包名>.tar
+ | 
+
+3. 输出内容
+结果在 <包名>_parsed/ 目录下
+
+summary.txt
+ | 时长、全部话题、类型和条数
+ | 
+videos/*.mp4
+ | 每路相机一个视频，头部 camera_head_front、左腕 camera1、右腕 camera3
+ | 
+csv/*.csv
+ | 关节角 joint_states、左右臂末端位姿 *_arm__end_pose、推理下发的位姿指令 *pose_cmd、夹爪指令等。第一列 t_s 是相对录制开始的秒数。
+ | 
+*.mcap
+ | 解压后的原始数据，可以拖进 Foxglove 查看；不需要可以删掉
+ | 
+
+4. 注意事项
+深度图是 16 位 PNG，不导出成视频。
+视频按平均帧率生成；需要精确时间对齐时，以 CSV 里的时间戳为准。
+磁盘留足空间：40 秒左右的包约 300 MB，解压后更大。
+不要在机器人上执行 ros2 bag play 回放：包里有发给手臂的指令，回放会让手臂动起来。
+5. parse_bag.py
+
+Python
+#!/usr/bin/env python3
+"""把机器人录制的 bag 包（.tar）解析成视频 + CSV，不需要安装 ROS。
+
+依赖：pip install mcap mcap-ros2-support zstandard imageio-ffmpeg
+用法：python3 parse_bag.py <包.tar | 解压后的目录 | xxx.mcap.zstd | xxx.mcap> [输出目录]
+输出：
+  <输出目录>/summary.txt         话题、类型、条数、时长
+  <输出目录>/videos/<话题>.mp4   每路相机一个视频（深度图跳过）
+  <输出目录>/csv/<话题>.csv      关节角、末端位姿、下发指令等数值话题
+"""
+import csv
+import os
+import shutil
+import subprocess
+import sys
+import tarfile
+
+import imageio_ffmpeg
+import zstandard
+from mcap.reader import make_reader
+from mcap_ros2.decoder import DecoderFactory
+
+MAX_ARRAY = 256  # 数组超过这个长度的话题（点云等）不导出 CSV
+
+def find_mcap(src, work):
+    """返回一个可直接读取的 .mcap 路径，必要时解 tar、解 zstd。"""
+    if os.path.isfile(src) and src.endswith(".tar"):
+        dst = os.path.join(work, "raw")
+        os.makedirs(dst, exist_ok=True)
+        with tarfile.open(src) as t:
+            try:
+                t.extractall(dst, filter="data")
+            except TypeError:  # Python < 3.12 没有 filter 参数
+                t.extractall(dst)
+        src = dst
+    if os.path.isdir(src):
+        found = [os.path.join(r, f) for r, _, fs in os.walk(src) for f in fs
+                 if f.endswith(".mcap") or f.endswith(".mcap.zstd")]
+        if not found:
+            sys.exit(f"{src} 里没有 .mcap 或 .mcap.zstd 文件")
+        src = sorted(found)[0]
+    if src.endswith(".zstd"):
+        out = os.path.join(work, os.path.basename(src)[:-5])
+        if not os.path.exists(out):
+            print(f"解压 {os.path.basename(src)} ...")
+            with open(src, "rb") as fi, open(out, "wb") as fo:
+                zstandard.ZstdDecompressor().copy_stream(fi, fo)
+        src = out
+    return src
+
+def safe_name(topic):
+    return topic.strip("/").replace("/", "__") or "root"
+
+def flatten(obj, prefix=""):
+    """把 ROS 消息展开成 {列名: 值}；遇到超长数组返回 None。"""
+    if isinstance(obj, (bytes, bytearray)):
+        return None if len(obj) > MAX_ARRAY else {prefix: obj.hex()}
+    if isinstance(obj, (list, tuple)):
+        if len(obj) > MAX_ARRAY:
+            return None
+        out = {}
+        for i, v in enumerate(obj):
+            sub = flatten(v, f"{prefix}[{i}]")
+            if sub is None:
+                return None
+            out.update(sub)
+        return out
+    slots = getattr(obj, "__slots__", None)
+    if slots:
+        out = {}
+        for s in slots:
+            sub = flatten(getattr(obj, s), f"{prefix}.{s}" if prefix else s)
+            if sub is None:
+                return None
+            out.update(sub)
+        return out
+    return {prefix or "value": obj}
+
+def main():
+    if len(sys.argv) < 2:
+        sys.exit(__doc__)
+    src = os.path.abspath(sys.argv[1])
+    base = os.path.basename(src.rstrip("/")).split(".")[0]
+    out_dir = os.path.abspath(sys.argv[2] if len(sys.argv) > 2 else base + "_parsed")
+    os.makedirs(os.path.join(out_dir, "videos"), exist_ok=True)
+    os.makedirs(os.path.join(out_dir, "csv"), exist_ok=True)
+    mcap_path = find_mcap(src, out_dir)
+
+    with open(mcap_path, "rb") as f:
+        summary = make_reader(f).get_summary()
+    stats = summary.statistics
+    duration = (stats.message_end_time - stats.message_start_time) / 1e9
+    t0 = stats.message_start_time
+    channels = {}
+    lines = [f"文件: {mcap_path}", f"时长: {duration:.1f} s, 总消息数: {stats.message_count}", ""]
+    for cid, ch in sorted(summary.channels.items(), key=lambda kv: kv[1].topic):
+        n = stats.channel_message_counts.get(cid, 0)
+        typ = summary.schemas[ch.schema_id].name
+        channels[ch.topic] = (typ, n)
+        lines.append(f"{n:>8}  {ch.topic}  [{typ}]")
+    open(os.path.join(out_dir, "summary.txt"), "w").write("\n".join(lines) + "\n")
+    print("\n".join(lines))
+
+    ffmpeg = imageio_ffmpeg.get_ffmpeg_exe()
+    videos, csvs, skipped = {}, {}, set()
+    with open(mcap_path, "rb") as f:
+        reader = make_reader(f, decoder_factories=[DecoderFactory()])
+        for _, channel, message, msg in reader.iter_decoded_messages():
+            topic = channel.topic
+            if topic in skipped:
+                continue
+            typ = channels[topic][0]
+            if typ == "sensor_msgs/msg/CompressedImage":
+                if "depth" in topic.lower() or "depth" in msg.format.lower():
+                    skipped.add(topic)  # 深度图是 16 位 PNG，不适合直接做成视频
+                    continue
+                if topic not in videos:
+                    fps = max(1, round(channels[topic][1] / max(duration, 1e-3)))
+                    path = os.path.join(out_dir, "videos", safe_name(topic) + ".mp4")
+                    videos[topic] = subprocess.Popen(
+                        [ffmpeg, "-loglevel", "error", "-y", "-f", "image2pipe",
+                         "-framerate", str(fps), "-i", "-",
+                         "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2,format=yuv420p",
+                         "-c:v", "libx264", "-pix_fmt", "yuv420p", path],
+                        stdin=subprocess.PIPE)
+                videos[topic].stdin.write(bytes(msg.data))
+                continue
+            row = flatten(msg)
+            if row is None:
+                skipped.add(topic)
+                continue
+            if topic not in csvs:
+                fh = open(os.path.join(out_dir, "csv", safe_name(topic) + ".csv"), "w", newline="")
+                w = csv.DictWriter(fh, fieldnames=["t_s", "log_time_ns", *row], extrasaction="ignore")
+                w.writeheader()
+                csvs[topic] = (fh, w)
+            csvs[topic][1].writerow({"t_s": f"{(message.log_time - t0) / 1e9:.6f}",
+                                     "log_time_ns": message.log_time, **row})
+
+    for p in videos.values():
+        p.stdin.close()
+        p.wait()
+    for fh, _ in csvs.values():
+        fh.close()
+    raw = os.path.join(out_dir, "raw")
+    if os.path.isdir(raw):
+        shutil.rmtree(raw)  # 只删本脚本解出来的 tar 副本，解压后的 .mcap 保留
+    print(f"\n视频 {len(videos)} 个: {os.path.join(out_dir, 'videos')}")
+    print(f"CSV {len(csvs)} 个: {os.path.join(out_dir, 'csv')}")
+    if skipped:
+        print("未导出（深度图或大数组）: " + ", ".join(sorted(skipped)))
+
+if __name__ == "__main__":
+    main()
+ | 
+
+

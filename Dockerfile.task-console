@@ -1,0 +1,2 @@
+FROM quanta-sim:local
+RUN /workspace/.work/quanta-sim-env/bin/pip install paramiko==4.0.0

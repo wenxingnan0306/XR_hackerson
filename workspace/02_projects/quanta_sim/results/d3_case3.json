@@ -1,0 +1,20 @@
+{
+  "task_success": true,
+  "score": {
+    "task": "D3",
+    "case": 3,
+    "score": 10.0,
+    "criteria": {
+      "old_in_tray": 3.0,
+      "paper_not_spilled": 1.0,
+      "new_in_bin": 2.5,
+      "rim_covered": 3.5
+    },
+    "old_in_tray": true,
+    "new_in_bin": true,
+    "rim_covered": true,
+    "success": true
+  },
+  "native_steps": 107,
+  "reason": "session_finished"
+}
