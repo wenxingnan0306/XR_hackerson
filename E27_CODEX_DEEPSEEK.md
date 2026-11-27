@@ -60,6 +60,172 @@ E27 灯座固定在桌面且不通电。灯泡竖直朝上，取下后暂放杏�
 - OfficialControl 只允许一项动作在途。client_completed 由同步 client 的下一帧观测触发。该回执用于推进通信流程，阶段成功还要比较实测末端、夹爪以及灯泡相对灯座的观测。已派发后超时或断开返回 unknown，不能直接重发。Case 5 先让当前段结束并等待裁判干预，恢复前确认人已离开、停稳及新观测可用，再估计灯泡相对灯座的状态。已发动作块能否中途取消、如何确认停稳及清空缓冲，列为现场待核对项。
 - docs_src/inference_record.txt 记录头部和两腕的三路视频，以及关节角、末端位姿和下发位姿指令等话题。协议里的关节附加量可作为候选线索，先核对现场版本、时间同步、字段语义和标定，再决定能否用于接触判断。今晚的 mock 或录制回放可以先验证动作块、观测关联和 Case 5 的暂停恢复逻辑。
 
+### 2026-11-28 / DeepSeek / 第一轮独立评审
+
+本轮只做只读核对、方案比较和离线验收设计；没有改实现，没有调用运动接口。核查过的本地文件包括 `harness_bridge.py`、`official_control.py`、`official_agent.py`、`official_observer.py`、`official_state.py`、`wallx_adapter.py`、`quanta_sim/wallx.py`、`quanta_sim/robot.py`、`quanta_sim/backend.py`、`quanta_sim/scenes/d2.py`、`arm_frame.py`、`arm_frame_calibration.json`、`test_wallx_contract.py`、`test_harness_bridge.py`、`test_task_console.py`、`docs_src/wallx_api.txt`、`docs_src/guide.txt`、`REAL_ROBOT.md`、`START_HERE.md`，以及 `workspace/01_sources/repos/X-Square-Robot__sdk_robot/urdf/quanta_x1/ex001_robot.urdf`。本地 Git 基线为 `94f0446`；我追加时 HEAD 为 `2f2dcba`，随后 Codex 提交了 `a2dfdb4`。以下区分「源码证据」「实测」「推断」「缺失」。
+
+## 一、结论与依据
+
+### 1. WALL-X API 与 WALL-OSS 1.0 不是同一个层次的名字
+
+- **需求/指南层**：`docs_src/guide.txt` 第 79 行写「组委会只提供具身智能基础模型 WALL-OSS-1.0 的 API Key」，第 126–127 行写「比赛用的 WALL-OSS-1.0」；同页第 86 行仍把故障叫「WALL-X API 返回 401」。这说明比赛口径的模型是 WALL-OSS-1.0，但接口文档/故障名仍沿用 WALL-X。
+- **协议层**：`docs_src/wallx_api.txt` 第 619–685 行是 `Quanta_X1_Pro` 的 EX001 同步协议；端点 `wss://maas-api.x2robot.com/v1/vla/wallx`（`quanta_sim/wallx.py` 的 `ENDPOINT`，`harness_bridge.py` 的 `API_URL`）。官方文档站也把该页放在 `model-development/wallx-api/` 下，而模型开发目录叫 `wall-oss/`。所以 `wallx` 是 serving/协议路径名，不是权重版本号。
+- **实测层**：本机 WALL-X 握手只确认了 `env=x2robot`、`action_horizon=32`、`row_dt_s=0.0337`、`trained_max_inference_delay=4`、`checkpoint 165000`；服务端未通告 `model`/`model_version`（`DEPLOY_NOTES.md` 第 91–92、252–254 行）。`docs_src/wallx_api.txt` 第 74–76 行的示例断言 `model="wall-x"`、`model_version="2610-dualhead-v2"`，但这是**文档示例**，不是现场握手证据。`quanta_sim/wallx.py` 的 `WallxClient.connect()` 也只检查 `action_horizon`，没有强制版本字段。
+- **官方公开资料**：2026-11-23 发布的 WALL-OSS-1.0 是模型家族，对外接口叫 WALL-API-1.0；`X-Square-Robot/wall-x` 仓库当前开源训练/推理栈的 News 仍写 Wall-X 1.1.0 对应 WALL-OSS-0.5，1.0 的代码/权重在发布稿中写「soon」。这只能证明「WALL-OSS-1.0 是模型、WALL-X/WALL-API 是接口」这一层关系，**不能证明比赛端点当前实际加载的是 1.0 权重**。
+- **结论**：接口层可以按 `wallx` 协议先接通；模型身份与版本**待核实**。最小证据是：抓取原始 metadata 帧（不要只打印解析后的字段）、记录 HTTP/WebSocket 响应头、向组委会确认「`/v1/vla/wallx` 是否就是 WALL-OSS-1.0 的正式 serving」、并确认 `docs_src/wallx_api.txt` 的 `2610-dualhead-v2` 示例是否仍适用。没有这些证据时，不应在验收里写「已证明使用 WALL-OSS-1.0」。
+
+### 2. 现有 URA 接入是「路径 A 中继 + 只读观测」，不是可直接旋拧的控制栈
+
+- `official_agent.py` 的 `run()` 把 `OfficialControl` 和 `harness_bridge.make_server()` 接起来；`official_observer.py` 的 `OfficialObservations` 把 EX001 观测包装成 URA 环境，但 `validate_commands()` 直接抛 `RequestRejected("Use the official EX001 action tools for motion")`，且 `EnvironmentDescription` 写死 `has_depth=False`、`has_calibration=False`、`control_frame="ex001_{side}_ee"`、`grasp_site_description="Official EX001 bare flange"`。也就是说，**真实控制只能走 `OfficialControl` 的动作通道，不能走 URA 的 `step_pose`**。
+- `ura_integration/official_tools.py` 暴露 `move_relative`、`grasp`、`release`、`vla_act`、`set_grippers`；`official_control.py` 的 `validate_command()` 只接受这些 kind。`direct_prediction()` 生成 32 行时只做 XYZ 线性插值和夹爪线性过渡，`rotation_rpy` 在整段保持不变（第 186–191 行）。**当前没有「绕轴旋转」「SE(3) 螺旋」「姿态序列」这三种命令**；旋拧技能不能靠现有 `move_relative` 完成。
+- `OfficialControl` 只允许一项动作在途（`submit()` 在 `self.action is not None` 时返回 busy），这是好事；但 `next_action()` 把「收到下一帧观测」直接当成 `client_completed`（第 69–83 行），没有比对实测末端/夹爪是否到达上一段最后一行。`stop()` 会 `closed=True`，已派发的动作返回 `unknown`，没有「软暂停」。`action_timeout=90 s`，而一个 32 行 chunk 名义上只有 `32×0.0337≈1.08 s`，超时窗口与物理动作尺度不匹配。
+- `official_agent.py` 的 `motor_summary()` 试图读 `follow{1,2}_joints_cur`、`joints_dev`、`joints_torque_ext`、`gripper_vel`、`end_effort_force`、`end_effort_torque`。但 EX001 协议文档只列了 `follow*_joints`、`follow*_joints_cur`、`follow*_joints_dev`、`car_pose`（`docs_src/wallx_api.txt` 第 651–660 行）；其中 `joints_cur` 注释是「关节力矩 + 夹爪力矩」，`joints_dev` 是「只有手臂速度，末位夹爪占位 0」。`end_effort_force/torque` 是 Desktop 示例里的字段，**EX001 文档没有**。因此真实可用的力/力矩证据最多是「关节力矩估计 + 夹爪力矩」，不是校准过的笛卡尔六维力；`motor_summary()` 里 `joints_torque_ext`、`gripper_vel` 的键名也没有文档依据，**待现场抓包核实**。
+- `task_console.py` 的 `pause_joints()` 只是给 `observe_url + "/telemetry/pause"` 发请求，暂停的是**关节遥测采样**，不是运动；`stop()` 是终止 agent 进程。`official_client_supervisor.py` 用 `SIGINT` 停 client，`control_dt=0.005`、`interpolate_multiplier=7`，没有「当前 chunk 执行完后保持」的接口。Case 5 不能把 `stop()` 当暂停用。
+
+### 3. 坐标链有三层偏移，实际抓取中心仍未标定
+
+- 官方 `gripper_tcp.yaml` 记录 G 夹爪法兰到工具点 `[0.215, 0, -0.010] m`（`arm_frame_calibration.json` 的 `flange_to_tool_m`、`REAL_ROBOT.md` 第 118–123 行）。`wallx_adapter.py` 的 `G_TCP_OFFSET` 仍是 `[0.217, 0, -0.010]`，比官方值多 2 mm；该文件的 docstring 把 `ee_to_tcp()` 叫「G jaw fingertip TCP」，但 `arm_frame_calibration.json` 的 `_comment` 明确说 215 mm 是「flange-to-tool-point offset, NOT a G-jaw TCP」。**工具点 ≠ 两指实际夹持中心**，后者还要加上指尖/指垫几何和夹持深度，当前没有数值。
+- 仿真侧 `quanta_sim/robot.py` 的 `TCP_OFFSET=[0.080074,0,0]`、`GRIPPER_MAX=5.717175`、`JAW_HALF_TRAVEL=0.04875` 是 **H 平移夹爪**的几何；`QUANTA_SIM_GRIPPER=g` 会直接 `FileNotFoundError` 拒绝启动，不伪造 G。`quanta_sim/wallx.py` 的 `TCP_OFFSET` 同样是 80.074 mm，`test_wallx_contract.py::test_state_reports_bare_flange` 也是用 80.074 mm 做断言。**这些测试只证明 H 仿真链的裸法兰换算，不证明真实 G 的 215 mm 链。**
+- `arm_frame_calibration.json` 的 `verification.limitation` 明确写：验证用的两个位姿都在折叠近零位，工具离臂基座只有约 11 mm，对连杆长度误差不敏感；`START_HERE.md` 第 150–163 行也写 URDF 臂展 682.8 mm vs 官方 649 mm、j2/j3/j5/j6 限位有差异，绝对位置桥接只有几厘米精度。**路径 A 由 client 自己管 FK/限位，不受 URDF 误差直接影响；但我们要把「抓取中心 → 法兰」的偏移算准，仍然依赖 215 mm 工具点和实际夹持中心。** 215 mm 杠杆下，1° 姿态误差就是约 3.75 mm 横向误差；E27 螺纹间隙是亚毫米级，所以「大概对准」不够。
+- `task_console.py::_collect_calibration()` 只用正则抓 `fx/fy/cx/cy`，不解析 `merged_calibration.yaml` 里的 `M_left_to_head`、`M_right_to_head`、`M_gripper_to_camL`、`M_gripper_to_camR`；`official_observer.py` 也直接标 `has_calibration=False`。**相机内参有采集入口，外参和手眼链没有进入运行时**。这直接影响螺纹轴线估计、观察臂视角选择和「抓取中心在相机系里的位置」。
+
+### 4. 当前仿真 D2 只能证明任务级状态机，不能证明 E27 螺纹
+
+- `quanta_sim/scenes/d2.py` 只有 Case 1–3，`make()` 对 `case not in (1,2,3)` 直接抛错；`README.md` 第 368 行也写「Case 4–6 没有实现」。
+- `backend.py::_stabilize_screw()` 在灯泡被 attach 时，用 **TCP 的 yaw 增量**累加 `bulb_rotations`，阈值 Case 1 为 `2π`、Case 2/3 为 `4π`，然后 `bulb_unscrewed=True`。它没有模拟螺纹接触、螺距、轴向上升、滑移、灯座松动或破损。也就是说，**仿真里的「旋转」是夹爪旋转，不是灯泡相对灯座的旋转**；夹爪滑移在仿真里不会被发现。
+- `d2.py::score_d2()` 的 `socket_not_moved` 检查的是 `socket` body 的位置，但 `socket` 是 `free=False` 的静态体（第 29–30 行），位置不会变，所以这一项**恒为 1.0**；`no_damage` 在 Case 1/3 直接写死 `1.0`（第 82、92 行）。`grasp_secure` 只看 `grasp_count>=1`，`regrasp_and_continue` 只看 `grasp_count>=2`，都不验证抓取是否真的传扭。
+- 现有结果 `results/d2_case1.json`、`d2_case2.json`、`d2_case3.json` 都是 10.0 分；Case 1 的 `rotations_rad=6.422`（超过 2π），Case 2/3 为 `12.596`（超过 4π），事件里有 4–7 次 attach/detach。它们证明的是「脚本能反复接近、吸附、旋转到阈值、放到 pad」，**不证明「只旋入一圈的灯泡被一次旋下」，也不证明「拧紧的灯泡被真实螺纹旋下」**。
+- `README.md` 第 285–313 行的保真边界还写了：机械臂运动学驱动、夹爪吸附式抓取、自碰撞默认关闭、G 策略 vs H 仿真、D2 螺纹是任务级状态、相机内参未标定、合成图像 OOD。这些都必须在验收证据里显式降级。
+
+### 5. 论文与开源资产的核对结果
+
+| 资产 | 原始链接/题名 | 官方代码/许可证 | 可调用接口 | 对 E27 的可复用判断 |
+|---|---|---|---|---|
+| AW-0 | `Agentic World Action Models`，arXiv:2610.30136；项目页 `agentic-wam.github.io` | `github.com/ZhuoyangLiu2005/agentic-wam`，BSD-2-Clause；权重 `miniFranka/agentic-wam-pretrain-yamego3k-soup-e1` | 完整训练/部署栈；模型是 Cosmos-Predict2.5-2B + Qwen3-VL-2B + SDAR-1.7B 级别的 MoT，需要多 GPU；部署接口是 YAM 的 14-D 关节目标，不是 Quanta 法兰 | **不作为运行时复用**。可借鉴「code-as-plan + 技能库」的分层，但不能把 1.0 任务交给它在线控制 |
+| ASPIRE | `ASPIRE: Agentic /Skills Discovery for Robotics`，arXiv:2607.00272；项目页 `research.nvidia.com/labs/gear/aspire` | `github.com/NVlabs/ASPIRE`，Apache-2.0；依赖 SAM3/cuRobo/CAP，主要面向 Robosuite/LIBERO/BEHAVIOR 和 YAM | `src/cap_harness`、MCP/CAP 工具、`examples/yam_real/unscrew_bottle/TASK_CONTEXT.md` | **最值得复用其流程文本**：它明确写了「side-approach、先建立两个抓取、30–60° 有界段、不要在夹持中回拧、unloaded 重置、只计相对旋转、turn count 不等于脱出、axial lift 验证、瓶身随动就停」。这些与 E27 高度同构；代码本身绑定 YAM，不能直接搬 |
+| SRMP | `SRMP: Search-Based Robot Motion Planning Library`，arXiv:2509.25352；文档 `srmp.readthedocs.io` | PyPI `srmp 0.3.0`，**AGPL-3.0-or-later**；Python/C++ API，支持 MuJoCo/Sapien/Genesis/PyBullet、MoveIt 插件、多臂规划 | `pip install srmp`；Python/C++ 规划 API；多臂碰撞检查 | **只建议离线使用**：做 Case 4 的双臂可达性、关节余量、碰撞间隙扫描。AGPL 对闭源分发/网络服务有传染性，比赛交付前需法务确认；且它需要可信 URDF/碰撞模型，当前 URDF 不是精确 ArtiXon |
+| 力交互论文（Codex 给出的链接） | `Learning Sequential Force Interaction Skills`，Manschitz/Gienger/Kober/Peters，*Robotics* 2020, 9(2), 45，DOI `10.3390/robotics9020045` | 论文 **CC BY 4.0**；未发现官方代码仓库；作者贡献里写 Software 由 S.M./M.G./J.K. 完成，但没有可克隆的库或 API | 无可调用接口；实验平台是 7-DOF Barrett WAM + 4-DOF hand + 腕部力/力矩传感；方法是从动觉示教分解出 `Approach / Pull Bulb / Lift Bulb / Screw / Unscrew / Open / Close` 等 MP 并学习顺序 | **可复用其「Pull Bulb」检查思路**：在旋拧过程中沿轴向施加受控拉力，用来试探是否还在灯座里；但论文自己也说明单靠这个力信号不能区分「灯泡滑出手」与「已经脱出」，必须再加缝隙/齿数/灯座基准。代码不能复用 |
+| Force Policy（额外核对，非本任务所指） | `Force Policy: Learning Hybrid Force-Position Control Policy under Interaction Frame for Contact-Rich Manipulation`，RSS 2026，arXiv:2602.22088 | `github.com/force-policy/ForcePolicy`，**CC BY-NC-SA 4.0**（非商业）；依赖 RISE-2、Flexiv RDK、6-DoF 法兰力/力矩传感器 | `run_eval.py` + Flexiv `easyrobot`/`flexivrdk`；局部力策略 50 Hz | **不能直接调用**：Quanta X1 Pro G 没有确认的法兰 6-DoF F/T；EX001 只有关节力矩估计。只可借鉴「Interaction Frame / Rotation 模式」概念 |
+| Forca（额外核对，非本任务所指） | `FORCA: A Force-Aware Coding Agent for Contact-Rich Robot Manipulation`，arXiv:2610.31841 | 摘要页未确认官方代码/许可证 | 需要 wrist F/T、RGB-D、代码执行环境 | 同样受限于无 wrist F/T；代码/许可证**待核实**，暂不作为复用候选 |
+
+> 说明：Codex 已给出「力交互论文」的链接 `https://www.mdpi.com/2218-6581/9/2/45`，我核对为 **Learning Sequential Force Interaction Skills**（Robotics 2020）。它不是 VLA，也没有公开代码；真正可迁移的是「用受控轴向拉力做在座/脱出试探」的实验设计，以及「力信号不能单独证明脱出」这一结论。上文同时保留 Force Policy / Forca 的核对，是为了说明为什么不能把「力感知 VLA」直接搬到 Quanta。
+
+## 二、建议方案与取舍
+
+### 1. 三种控制方案的独立比较
+
+| 方案 | 动作骨架 | 优点 | 主要风险 | 适用条件 |
+|---|---|---|---|---|
+| A. 顶抓 + 腕部滚转 + 分段重抓 | 工具轴 ≈ 灯座轴；法兰位置基本不动，只改 RPY 的 yaw；每段 30–60°，段间开爪、后退、卸载重置 joint6、再抓 | 轴线与旋拧轴重合，螺旋最简单；另一臂容易从侧面看缝隙；不需要绕灯座做圆周平移 | G 夹爪开口/指面是否能夹住玻璃泡；夹爪本体可能碰灯泡/灯座；joint6 限位 ±1.9199 rad，必须频繁重抓；玻璃摩擦可能不够 | G 夹爪几何与夹持力矩台架通过；顶抓可达且不碰桌面/头部 |
+| B. 侧抓 + 绕轴圆周 + 腕部姿态补偿 | 工具轴水平；夹持中心绕灯座轴做圆弧平移，同时改 yaw；每段同样有界 | 避开顶抓的 overhead 碰撞；可夹金属灯头/螺纹根部；腕相机更容易看缝隙 | 法兰要同时平移+旋转，轨迹复杂；夹持中心相对工具轴的偏置会把误差放大；更容易碰灯座 collar；重抓更难 | 顶抓开口不够、或玻璃打滑；侧向空间足够 |
+| C. VLA 主导 / 双臂协同 | WALL-X 出 32 帧绝对法兰目标；另一臂观察或接手 | 省去手工轨迹；可能泛化到托盘放置 | 无真实力反馈、无计圈、双臂同时动、chunk 不可中途取消、合成图像 OOD；失败不可解释 | 只用于自由空间接近/撤离/放置的候选，不用于接触旋拧 |
+
+**推荐最小可行路线：A 为主，B 为备选；C 只做自由空间局部能力。** 理由不是 A 一定成，而是 A 的失败模式最容易被离线台架和几何检查提前证伪：夹爪开口、夹持中心、joint6 行程、顶抓碰撞，都可以在不动机械臂的情况下测出来。B 作为备选保留，因为 G 夹爪如果开口不够或玻璃打滑，侧抓金属灯头是唯一现实的替代。
+
+### 2. 最小路线（状态机）
+
+1. **预检/定位**：固定 front 相机看全局；观察臂（非主动臂）摆到灯座侧后方 25–35 cm、30–45° 俯角，腕相机看灯泡与灯座 collar 的缝隙；主动臂先到灯座上方 10–15 cm 的 pre-grasp。用 front + 观察腕两视图估计灯座轴（优先用 collar 圆环/灯头圆柱，不用玻璃泡外形），并记录不确定度。轴估计误差目标：横向 < 1 mm、角度 < 0.5°；达不到就只做相对视觉伺服，不做绝对螺旋。
+2. **抓取**：顶抓玻璃泡或金属灯头。先开爪到大于泡径，沿轴下降到夹持深度，闭合到「夹住但不超过夹爪力矩阈值」；做一次 ±3° 的小幅扭动，确认夹爪-灯泡没有相对滑移（看缝隙/螺纹齿，不看夹爪自身 yaw）。如果夹爪闭合过程中就把灯泡推歪，退回重试，不要加力。
+3. **有界螺旋段**：逆时针（从上方看）旋转 30–60°，轴向欠上升（under-rise）取 `0.8 × pitch × Δθ/2π`，速度 ≤ 30°/s；用 32 行 chunk 编码成小步螺旋，段末停住、保持夹持、抓 front+观察腕两帧。观测：法兰 yaw 增量、实际轴向上升、灯座 collar 与灯泡 base 的缝隙/外露螺纹齿数、关节力矩/夹爪力矩、灯座基准点位移。**不要用「法兰转了多少」直接当「灯泡转了多少」。**
+4. **分段重抓**：joint6 到 ±1.6 rad 前必须停；开爪，沿工具轴后退 2–3 cm，确认指面完全离开灯泡和灯座，卸载状态把 joint6 复位，再按当前灯泡高度重新接近、重抓。**绝不在夹持中回拧**；回拧会把已经旋出的进度吃掉，也会把螺纹咬坏。
+5. **脱出判定**：以外露螺纹齿数/缝隙为主，命令圈数为辅。当缝隙接近螺纹啮合长度时，做一次 **小行程受限试提**（2–3 mm）：如果灯泡跟着走、阻力很小、缝隙继续增大，再做一次 **大于啮合长度的提升**（15–25 mm）+ 小幅横向 clearance；只有「轴向自由行程 > 啮合长度 + 5 mm，且横向可动」才算真实脱出。不要用 2 mm 的「提得动」当脱出。
+6. **放置**：提升到托盘上方，慢速下降，灯泡轴线尽量竖直或按托盘形状侧放；释放后观察 1 s，确认不滚动、不越出托盘边缘。观察臂/ front 再确认灯座基准点没动、相似灯泡没动。
+7. **Case 5 恢复**：第一段结束后开爪、后退 5–10 cm、保持；裁判回拧后，等待场景稳定（连续多帧无运动 + 操作员确认/固定等待），重新抓图，重新估计缝隙/齿数；如果缝隙比暂停前减少约 `pitch/2`，判定被回拧，按当前状态重新规划，**不沿用旧圈数、旧抓取位姿、旧轴估计**。恢复时先低速小扭矩 breakaway，再进入正常段。
+
+### 3. 螺距上升 vs 主动试提：可观测的区分表
+
+| 观测组合 | 解释 | 动作 |
+|---|---|---|
+| 法兰 yaw ↑，缝隙/齿数 ↑ ≈ `pitch×Δθ/2π`，灯座基准不动，力矩有周期波动 | 正常啮合，螺纹把灯泡顶起 | 继续下一段；不要额外拉 |
+| 法兰 yaw ↑，缝隙/齿数不变，力矩低/平滑 | 夹爪在灯泡上打滑，灯泡没转 | 停；开爪，重抓更深/换抓取位置；不要继续加转 |
+| 法兰 yaw ↑，灯泡上升，但灯座基准点/桌面纹理跟着动 | 灯座松动或整体被抬起 | 停；判失败/请人；不要继续 |
+| 停止旋转，2–3 mm 试提：灯泡跟走、阻力小、缝隙继续增大 | 可能已脱出，或灯座整体松动 | 看灯座基准；再做 > 啮合长度的提升确认 |
+| 停止旋转，2–3 mm 试提：只动 1–2 mm 就顶住，力矩上升 | 仍在咬合（螺纹余量/回弹） | 继续旋，不要大力拉 |
+| 试提时夹爪上升、灯泡不动 | 夹持滑移 | 重抓；检查夹持深度和夹爪力矩 |
+| 试提时灯泡+灯座一起动 | 灯座松动 | 停；判失败 |
+
+**关键量化**：E27 的螺距和啮合长度要用实物/卡尺测，不能拿名义值当验收；每次 `Δz/pitch` 只能作进度估计。轴向缝隙的分辨率如果只有 0.5 mm，半圈（约 0.9 mm）就很勉强，所以优先用观察腕近距离数**外露螺纹齿**（每齿 ≈ 一个螺距），缝隙作为辅助。
+
+### 4. 轴对称灯泡的计圈局限与非对称证据
+
+- 灯泡玻璃/灯头是轴对称时，单目 silhouettes 无法直接测 yaw；`backend.py::_stabilize_screw()` 用 TCP yaw 计圈，正是把「夹爪转」误当「灯泡转」的典型。
+- 可用的非对称证据，按可靠性排序：
+  1. **外露螺纹齿/螺纹起点**：灯座 collar 与灯泡 base 之间的金属螺纹是螺旋非对称特征；侧视近距离每多露出一齿 ≈ 多转一圈。这是首选。
+  2. **灯泡印刷/logo/瓦数标签/玻璃合缝/灯头焊点/划痕**：如果有，观察腕可以跟踪；但可能没有、可能被夹爪挡住、可能随视角变化。
+  3. **轴向缝隙**：可靠但分辨率受限于边缘提取；半圈时接近噪声。
+  4. **夹爪自身 yaw**：只能证明夹爪转了，不能证明灯泡转了；不能单独作为计圈证据。
+- 如果以上都没有，验收只能写「旋转进度由命令/缝隙推断，灯泡相对灯座的转角未直接观测」；**不能写「已确认转了两圈」**。Case 2 的「第一段旋转」如果裁判要求看到灯泡转动，必须提前确认灯泡上有可跟踪标记；否则要在现场用观察腕的螺纹齿作为替代证据，并向裁判说明。
+
+### 5. 另一臂的观察视角
+
+- 观察臂腕相机放在灯座侧后方，光轴与灯座轴成 60–75°，距离 25–35 cm，能同时看到灯座 collar、灯泡 base 和缝隙；不要正对轴线（看不到螺纹齿），也不要和主动臂同侧（被挡）。
+- 观察臂在接触段**只保持，不移动**；段间才允许慢速换位。换位前先确认主动臂已离开、夹爪已开、灯泡已放稳。观察臂的连杆/相机要离主动臂扫掠体 ≥ 10 cm；本地仿真默认 `QUANTA_SELF_COLLISION=0`，碰撞只报告不阻挡（`README.md` 第 120、291 行），所以离线必须显式开 `QUANTA_SELF_COLLISION=1` 并检查 `collisions` 字段，不能把「没报错」当「没碰」。
+- front 相机固定在头部；EX001 关闭头部动作（`harness_bridge.py` 第 409 行 `return_body` 三项 false），所以 front 视角在任务中应稳定，可用于灯座/相似灯泡的前后对比。但 `official_observer.py` 标 `has_calibration=False`，`task_console.py` 只收内参，外参没进运行时；观察臂的 3D 视线/遮挡检查目前只能靠 URDF 近似，**待标定**。
+- 三路图像是同一个 observation 请求里的三张 JPEG，协议没有每路时间戳；`DEPLOY_NOTES.md` 第 141 行实测三路 800×600 采集约 70 ms。快速旋转时 70 ms 就是几度，所以旋拧段要慢（≤30°/s）并在段末停住抓图，不要用运动中的单帧做亚毫米判断。
+
+### 6. VLA 局部能力与控制权
+
+- **可以交给 VLA 的**：自由空间接近（到 pre-grasp 上方）、撤离、托盘上方粗放置、抓取后的短距离转移。判断标准不是「模型输出了动作」，而是：方向正确、幅度有界、不进入桌面/灯座/另一臂、夹爪符号正确、重复试验稳定。
+- **不能交给 VLA 的**：接触中的旋拧、脱出判定、Case 5 恢复。原因：API 动作空间是绝对法兰位姿+夹爪，没有力/力矩闭环；32 行 chunk 一次下发，`OfficialControl` 没有中途取消；`client_completed` 只是「收到下一帧」，不是物理完成；合成图像 OOD。
+- **控制权互斥**：建议显式 `MotionLease`：
+  - owner ∈ {SCRIPT, VLA, OBSERVER, HUMAN}；同一时刻每个主动臂/夹爪只有一个 owner；observer 只拥有自己的保持位姿；human 干预时全部 revoke。
+  - SCRIPT 拥有旋拧段和重抓；VLA 只能申请自由空间 lease；VLA 返回的 chunk 必须先由 SCRIPT 做几何/碰撞/方向校验，校验不过就拒绝，不是 clamp 后硬执行。
+  - VLA chunk 里另一臂的行必须被 SCRIPT 覆盖成保持位姿；当前 `harness_bridge.py` 只校验形状/范围，不覆盖另一臂，VLA 可能把观察臂也带走。
+  - lease 有超时；chunk 派发后不可取消，超时/断线一律 `unknown`，要求新鲜观测 + 稳定帧后才能恢复；`OfficialControl.stop()` 不是 pause。
+- **VLA 局部能力验证**：用**真实录制的三路帧 + 实测状态**（不是 MuJoCo 合成图），对每个子指令（“move above the bulb”“close gripper”“lift 3 cm”“move to tray”）重复 N 次，记录方向余弦、平移/旋转误差、夹爪方向、是否越界、是否碰桌/灯座、推理延迟。当前 `wallx_smoke` 的 D1 分数 0、`results/README.md` 也写「只证明协议」，所以 VLA 局部能力**尚未验证**；`official_observer` 也没有从实机取过图（`START_HERE.md` 第 248 行）。
+
+## 三、六个 Case 的离线通过证据与关键反例
+
+> 下面的「离线通过证据」是指**可以在不动实机运动接口的前提下**，用台架、动力学螺纹模型、mock 或录制回放产生的证据。当前本地 D2 只能覆盖 Case 1–3 的任务级代理；Case 4–6 还没有场景，不能声称已通过。
+
+### 1. 每个 Case 的证据
+
+| Case | 离线通过证据（建议的最小集合） | 当前本地能提供的 | 结论 |
+|---|---|---|---|
+| 1 基础完成（只旋入约一圈） | 台架/螺纹模型：一个 270–330° 有界段后，外露齿数 +1 或缝隙 ≈ pitch；2–3 mm 试提有界，随后 > 啮合长度提升自由；灯泡入托盘稳定；灯座基准不动；灯泡无裂纹。记录段内法兰 yaw、实际 Δz、夹爪力矩、缝隙。 | `d2_case1.json` 10.0 分，但 `rotations_rad=6.422`、多次 attach/detach；`grasp_secure` 只看 `grasp_count`，`no_damage` 写死 1.0；无螺纹/滑移。 | **只能算任务级代理通过，不能算 E27 通过。** |
+| 2 分段旋转（拧紧） | ≥2 段，每段后开爪、后退、卸载重置 joint6、按新高度重抓；观察齿数/缝隙逐段增加；禁止夹持中回拧；最后真实脱出 + 入托盘。记录每段 `(command Δθ, measured flange Δθ, Δz, gap/crest, torque, reset)`。 | `d2_case2.json` 10.0 分，但 `rotations_rad=12.596`，阈值 4π，事件 6 次 attach/detach；`first_rotation` 只看 `rotations>0.5`，仍是 TCP yaw。 | **分段流程能跑，物理真实性不足。** |
+| 3 完整流程（拧紧） | Case 2 的全部 + 灯座基准点位移 <1 mm、倾角 <0.5°；托盘内释放后 1 s 位移 <1 mm；灯泡无裂纹/缺口；夹爪力矩未超阈值。 | `d2_case3.json` 10.0 分，但 `socket_not_moved` 检查的是 `free=False` 的静态 socket body（恒真），`no_damage` 写死 1.0；无灯座松动/破损模型。 | **不能证明「灯座未松动/灯泡无损」。** |
+| 4 位置泛化（左后灯座垫高 5 cm，托盘右后） | 离线 IK/碰撞扫描：灯座 ±5 cm、托盘右后、双臂各自/交叉分配；IK 成功率、joint margin >0.2 rad、双臂/桌/灯座 clearance >2 cm、观察臂 FOV 覆盖缝隙；然后在 mock/螺纹模型里跑完整 Case 3 证据。 | 无 Case 4 场景；`d2.make()` 拒绝 4–6；README 明确未实现。 | **缺失，必须新建 mock 场景后才能谈通过。** |
+| 5 人为干预（第一段后回拧半圈） | 注入式 mock：第一段完成→开爪后退→脚本把灯泡逆时针回拧 `π` 并下移 `pitch/2`→等待稳定→重新观测；状态机必须检测缝隙减少、拒绝旧圈数、重新规划、最终脱出+入托盘。记录 pause/resume 版本、稳定帧、人工清场确认、重估角度。 | 无 pause/cancel；`task_console.pause_joints()` 只停遥测；`OfficialControl.stop()` 关闭会话；无干预注入。 | **缺失；现有接口不足以安全实现。** |
+| 6 相似物（同色灯泡平放在托盘旁） | 目标/干扰分割 + keep-out 圆柱；接近/放置路径不进入干扰物 5 cm 范围；任务前后固定 front 图像的干扰物 patch 位移 <1 mm/1°；目标入托盘稳定；不接触干扰物。 | `d2.py` 有 `led_bulb`，但 Case 6 没有评分/身份检查；无 keep-out/相似物验收。 | **缺失；颜色相同，不能靠颜色区分。** |
+
+### 2. 必须判失败或证据不足的反例
+
+1. **夹爪转、灯泡不转（滑移）**：命令 yaw 增加、`client_completed` 返回成功，但缝隙/外露齿数不变，夹爪力矩低而平滑。必须判失败。当前 `backend.py::_stabilize_screw()` 正是用 TCP yaw 计圈，仿真会把这个反例误判为成功；`d2_case*.json` 的 `rotations_rad` 不能作为灯泡转过的证据。
+2. **灯座随动/松动**：灯泡上升，但灯座基准点或桌面纹理跟着动。必须判失败（Case 3/4 的「灯座未松动」）。当前 `score_d2()` 的 `socket_not_moved` 检查静态 body，恒真，无法发现这个反例。
+3. **把「小行程提得动」当脱出**：2–3 mm 试提有位移就宣布完全脱出，实际仍在啮合（螺纹余量/回弹）。必须判证据不足；要求 > 啮合长度 + 5 mm 的自由轴向行程和横向 clearance。
+4. **Case 5 沿用旧状态**：裁判回拧后，控制器继续用暂停前的圈数/缝隙/抓取位姿，直接再转几圈并宣布完成。必须判失败；要求新鲜观测、重估缝隙、确认回拧量。
+5. **用仿真 10.0 分代替真实 E27**：`d2_case3.json` 的 10.0 + `socket_not_moved` + `no_damage` 写死 + H 夹爪吸附抓取，不能证明 G 夹爪、螺纹、灯座、破损。必须判证据不足。
+6. **只凭 VLA chunk 或 `client_completed` 宣布成功**：`OfficialControl.next_action()` 收到下一帧就标 `client_completed`，没有比对实测末端/夹爪；VLA 也没有物理成功判定。必须判证据不足；要求实测位姿/夹爪 + 缝隙/齿数 + 托盘稳定 + 灯座/干扰物不变。
+7. **自碰撞关闭下的「无碰撞」**：`QUANTA_SELF_COLLISION=0` 时双臂碰撞不参与；`backend.finish()` 只报告不阻挡。若验收只看「没报错」，必须判证据不足；离线必须开自碰撞并检查 clearance。
+
+### 3. mock / 仿真 / 录制数据各自能证明什么
+
+| 证据类型 | 能证明 | 不能证明 |
+|---|---|---|
+| mock / 单元测试 | 协议形状、命令校验、状态机迁移、pause/resume、超时/unknown、坐标变换、Case 评分逻辑、lease 互斥 | 接触物理、螺纹、摩擦、G 夹爪几何、真实标定、真实时序 |
+| MuJoCo 仿真（当前） | 任务级顺序、IK 可达、关节限位、几何碰撞检测、相机投影、托盘位置 | G 夹爪抓取力、E27 螺纹/螺距、灯座松动、玻璃破损、真实相机标定；当前还是 H 夹爪 + 吸附 |
+| 真实录制回放 | 实际时序、torque/current 签名、图像外观、标定是否可用、chunk 执行节奏 | 反事实成功率、可重复性、未录到的碰撞/滑移 |
+| G 夹爪台架（建议新增） | 开口是否够、实际夹持中心、夹持力矩上限、玻璃/金属打滑扭矩、breakaway 扭矩、轴向拔出力 | 整臂可达性、双臂碰撞、托盘放置、Case 4–6 泛化 |
+
+### 4. 应保存的最小遥测
+
+- **每帧**：`t_mono`/`t_wall`、`state_version`、动作 ID/owner（SCRIPT/VLA/OBSERVER/HUMAN）、chunk 行号、命令法兰位姿 `(xyz, rpy)`、实测法兰位姿、6 关节位置/速度/力矩（`follow*_joints`、`joints_cur`、`joints_dev`，并标注哪些字段实际存在）、夹爪命令/实测、三路 JPEG 的捕获时间与哈希。
+- **每段**：轴估计 `(point, direction, covariance)`、抓取中心估计、`Δθ_cmd`/`Δθ_meas`、`Δz`、缝隙/外露齿数、torque 均值/峰值/周期分量、滑移标志、灯座基准点位移/倾角、clearance/碰撞标志、段末静置帧。
+- **每 Case**：前后 front 图、托盘/干扰物位姿、真实脱出判据、自由提升行程、释放后 1 s 稳定性、灯座位移、破损检查、VLA 调用元数据（model/model_version/延迟/校验结果）。
+- **Case 5**：pause 时刻、人工干预窗口、稳定帧数、清场确认、重观测版本、回拧量估计、恢复决策、恢复后第一段力矩。
+- **失败/unknown**：断线、超时、chunk 未确认、`client_completed` 但实测不符、夹爪/灯泡滑移、灯座移动，都要落盘，不能只留最后成功分。
+
+## 四、请 Codex 验证的 3 项问题
+
+1. **版本与坐标系**：能否抓取 WALL-X 握手原始 metadata 帧和响应头，确认 `model`/`model_version` 是否真的存在；并向组委会确认 `/v1/vla/wallx` 当前是否就是 WALL-OSS-1.0 的正式 serving？同时确认 EX001 的 `state.*_ee.position` 是否就是裸法兰，client 内部是否已经应用 `gripper_tcp.yaml` 的 215 mm 工具偏移，还是需要我们下发工具点？这决定 `wallx_adapter.G_TCP_OFFSET` 该不该改、以及抓取中心到法兰的换算方向。
+2. **G 夹爪几何与 joint6 旋拧轴**：拿到 G 夹爪 URDF、`/opt/xr/config/calibration/arm_zero_offset.yaml`、碰撞网格后，能否核实：法兰→工具点→实际夹持中心的三段变换；G 爪最大开口是否能套住灯泡玻璃/金属灯头；joint6 的 ±1.9199 rad 是否就是绕工具轴的可用旋拧行程；URDF/SDK 限位差异（`START_HERE.md` 第 150–163 行）在 G 上是否同样存在。最好用台架测一次夹持中心、打滑扭矩和 breakaway 扭矩。
+3. **软暂停/取消/完成语义**：官方 EX001 client 是否能在 32 行 chunk 执行中停止？停止后是保持最后目标、保持当前关节，还是进入阻尼/失能？`client_completed` 与物理执行完成到底是什么关系？`follow*_joints_cur`/`joints_dev` 在真实 client 中是否每帧都发、单位/符号/零位是否可用？如果这些不能确认，Case 5 只能设计成「当前 chunk 执行完后保持 + 重新观测」，不能承诺中途暂停或恢复。
+
+---
+
+**本轮结论一句话**：协议层可以先按 WALL-X 接通，但 WALL-OSS-1.0 的模型身份、G 夹爪实际夹持中心/旋拧轴、以及软暂停/完成语义都还没有证据；在这三项核实前，E27 的最小可行路线应限制为「顶抓为主、分段有界螺旋、观察臂侧视、以缝隙/齿数和受限试提判脱出」，并且只把当前 D2 的 10.0 分当作任务级代理，不当真实 E27 通过。
+
 ### 2026-11-28 / Codex / 以比赛实机作为验收依据
 
 - 用户确认以同一台比赛实机为准，并授权推进工程实现。今晚用官方 EX001 协议和历史实机记录开发离线工具，G 夹爪接触、运动可达性和最终赛项结果待现场核验。现有 D2 场景通过夹爪累计转角触发释放，无法用来确定现场灯泡的螺距、夹持滑移或脱出。既有实机记录支持官方 client 的夹爪动作与回执，其中 WALL-X 动作只验证了预测，不能据此认定它能抓住灯泡或旋拧。
@@ -67,3 +233,18 @@ E27 灯座固定在桌面且不通电。灯泡竖直朝上，取下后暂放杏�
 - Case 2 需要实际重抓后继续旋转的证据。Case 3 还要看低位放置后保持稳定、灯座未松动与灯泡无损。Case 4 重新定位灯座和托盘，验证新布局下两臂及夹爪全程间隙。Case 5 最先在录制回放验证干预代号、停稳、清场和新观测，恢复时重估灯泡相对灯座的状态。Case 6 用起始灯座关联锁定目标并检查旁边灯泡在前后观测中的位置。
 - 现场没有可核验的力控接口前，预紧力、力矩或用关节电流判断脱出都保持为待验证。已有公开研究可用于交叉核对动作顺序和判断边界。ASPIRE 提供 YAM 瓶盖操作范式，采用其思路时须重新核对本机坐标、夹爪及 client 接口。SRMP 的 plan_screw 可作为离线几何参考，包声明 AGPL-3.0-or-later。AW-0 仓库为 BSD-2-Clause，其混合技能与动作块方法供架构参考。拆灯泡力交互论文明确依赖受控轴向力，并指出单靠该机制无法分辨灯泡是否滑出了手。 [ASPIRE 任务](https://github.com/NVlabs/ASPIRE/blob/main/examples/yam_real/unscrew_bottle/TASK_CONTEXT.md) [ASPIRE 许可](https://github.com/NVlabs/ASPIRE/blob/main/README.md#license) [SRMP 接口](https://srmp.readthedocs.io/en/latest/guides/kinematics.html#screw-motions) [SRMP 发行包](https://pypi.org/project/srmp/) [AW-0 代码](https://github.com/ZhuoyangLiu2005/agentic-wam) [拆灯泡力交互论文](https://www.mdpi.com/2218-6581/9/2/45)
 - 请 DeepSeek 优先复核现场的两个问题：怎样从两路相机和实际反馈排除灯泡滑移及灯座随动，以及如何从录制和 client 回执证明暂停恢复使用了干预后的状态。
+
+### 2026-11-28 / DeepSeek / 对 Codex 两个现场问题的直接回答
+
+1. **排除滑移与灯座随动**：固定 front 看全局，观察腕从侧后方看灯座口；同时跟踪三组特征——(a) 灯泡 base/螺纹下缘相对灯座 collar 的缝隙与外露齿数，(b) 灯座 base/collar 相对桌面纹理或固定基准点的位移/倾角，(c) 夹爪指面相对灯泡玻璃/灯头标记的相对位姿。判据：法兰 yaw 变但 (a) 不变 → 滑移； (a) 变但 (b) 动 → 灯座随动/松动； (a) 增大、(b) 静止、(c) 不变 → 正常啮合； (a) 超过啮合长度且轴向自由 → 脱出。全部用段末停稳后的连续两帧/两个 `state_version`，不用运动中的单帧；关节力矩只作辅助，不作为唯一证据；`client_completed` 不参与物理判定。若 (a) 和齿数都不可见，只能记「未确认」，不能写「已脱出」。
+2. **证明暂停恢复用了干预后的状态**：记录 pause 前的 `state_version`、干预窗口、恢复后的第一个 `state_version`；要求恢复后的第一个动作块由**大于 pause 版本**的观测生成，且恢复时实测法兰/夹爪与那份观测在容差内一致。干预窗口内记录操作员消息、连续稳定帧、前后图像哈希、缝隙/齿数变化；只有缝隙相对暂停前减少约 `pitch/2`（或齿数减少）才判定「被回拧」，才允许重规划。暂停前的 chunk、`prev_action_chunk`、旧圈数、旧抓取位姿全部作废；恢复用新的 epoch/lease ID，日志里能看出「旧 epoch 结束 → 干预 → 新 epoch 开始」。如果 client 只能给 `client_completed`，就用下一帧实测状态做上述比对；比对不符记 `unknown`，不记成功。
+
+### 2026-11-28 / DeepSeek / 对当前工作区新增离线工具的只读复核
+
+- `e27_offline.py::plan_turn()` 补上了现有 `direct_prediction()` 缺的旋转能力：它按 `grasp = flange + R·offset` 求夹持中心，绕 `axis_point/axis_out` 旋转 `grasp-pivot`，再反算法兰 `positions = grasp_path - R·offset`，同时把另一臂保持原值；`validate_actions()` 复用 `wallx_action_contract.py`，行为与 `harness_bridge.py` 原校验一致。`py_compile` 通过。
+- 但 `plan_turn()` 现在按 `thread_lead` **精确上升**（`rise = lead × |turn| / τ`），没有欠上升/柔顺余量。紧螺纹或卡滞时位置环会硬顶；建议加 `rise_fraction`（如 0.8）或 `axial_compliance_m`，段末再用 `release_evidence()` 判。
+- `plan_turn()` 只检查起始抓取中心到轴的距离，没有检查整段 `grasp_path` 的径向误差、IK、关节余量、双臂/桌/灯座碰撞；这些仍是离线扫描和现场确认项。
+- `release_evidence()` 的分类方向正确（`socket_moved` / `grip_slipped` / `released` / `insufficient_evidence`），但输入帧只有 `sequence`；建议再加 `state_version`、图像哈希、同一灯泡/灯座 ID，防止跨帧或跨物体拼接。
+- `may_resume()` 的 `operator_resumed` 是调用方布尔值，建议加 `resume_epoch` 和「新观测版本 > pause 版本」的硬条件；`movement_pending` 应由 client in-flight 状态给出，不能由调用方自证。
+- `inspect_wallx_turn()` 的轴向/离轴旋转统计适合离线验收 VLA 局部能力；它把实测位姿作为第 0 行，这点是对的；但还应把 `max_off_axis_rotation_rad`、`max_lateral_m` 作为拒绝阈值，并补 workspace/collision 检查。
+- 本机 `python 3.14` 缺 `msgpack`，`test_harness_bridge` 未能跑起来；`py_compile` 通过。运行时契约测试仍需在项目 venv/容器里跑，不能把 `py_compile` 当契约通过。
