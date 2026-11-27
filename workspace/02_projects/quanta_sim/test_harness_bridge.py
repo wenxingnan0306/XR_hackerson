@@ -3,7 +3,10 @@
 These pin the documented protocol rules and the action clamps, so a change cannot
 silently break the robot-client link or let an out-of-bounds chunk through.
 """
+import json
 import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import numpy as np
 
@@ -104,6 +107,27 @@ class ClampTests(unittest.TestCase):
         payload["left_ee"]["position"] = payload["left_ee"]["position"][:10]
         with self.assertRaises(ValueError):
             limits.apply(payload, "quanta_x1_pro/gripper-g", {})
+
+
+class WallxLogTests(unittest.TestCase):
+    def test_agent_vla_records_unmodified_orientation_rows_for_offline_replay(self):
+        actions = chunk()
+        actions["right_ee"]["rotation_rpy"] = np.asarray(actions["right_ee"]["rotation_rpy"])
+        actions["right_ee"]["rotation_rpy"][-1, 2] = 0.4
+        actions["right_ee"]["position"] = np.asarray(actions["right_ee"]["position"])
+        actions["right_ee"]["gripper"] = np.asarray(actions["right_ee"]["gripper"])
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            log = hb.WallxLog(root)
+            payload = {"embodiment": "quanta_x1_pro/gripper-g", "observation": {"state": {}}}
+            log.record(payload, {"actions": actions}, kind="agent_vla", elapsed_s=0.1)
+            log.record(payload, {"actions": actions}, kind="observation", elapsed_s=0.1)
+            agent_record, observation_record = [
+                json.loads(line) for line in (root / "calls.jsonl").read_text(encoding="utf-8").splitlines()
+            ]
+        self.assertEqual(agent_record["reply"]["rows"]["right_ee"], hb.HORIZON)
+        self.assertEqual(agent_record["candidate_actions"]["right_ee"]["rotation_rpy"][-1][2], 0.4)
+        self.assertNotIn("candidate_actions", observation_record)
 
 
 if __name__ == "__main__":

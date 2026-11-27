@@ -61,22 +61,11 @@ import msgpack
 import msgpack_numpy
 import numpy as np
 
+from wallx_action_contract import GRIPPER_MAX, HORIZON, validate_actions
+
 API_URL = os.environ.get("WALLX_ENDPOINT", "wss://maas-api.x2robot.com/v1/vla/wallx")
 MAX_SIZE = 64 * 1024 * 1024
 TIMEOUT = 60.0
-
-# Documented gripper ranges (API units). The physical G jaw on the competition
-# robot opens to 1.89 rad, but the API's own range is 1.526; actions are validated
-# against the API range because that is the scale the client converts from.
-GRIPPER_MAX = {
-    "quanta_x1_pro": 1.526,
-    "quanta_x1_pro/gripper-g": 1.526,
-    "quanta_x1_pro/gripper-h": 4.6,
-    "teletwin_desktop/gripper-g": 1.526,
-    "teletwin_desktop/gripper-h": 4.6,
-}
-HORIZON = 32
-
 
 def unpack(frame):
     if not isinstance(frame, bytes):
@@ -86,28 +75,6 @@ def unpack(frame):
 
 def pack(value) -> bytes:
     return msgpack.packb(value, use_bin_type=True, default=msgpack_numpy.encode)
-
-
-def validate_actions(actions: dict, embodiment: str, return_body: dict) -> None:
-    if not isinstance(actions, dict) or not {"left_ee", "right_ee"} <= actions.keys():
-        raise ValueError("API reply lacks both arm action blocks")
-    if embodiment not in GRIPPER_MAX:
-        raise ValueError("unsupported embodiment")
-    for arm in ("left_ee", "right_ee"):
-        block = actions[arm]
-        if not isinstance(block, dict):
-            raise ValueError(f"invalid action block: {arm}")
-        for key, shape in (("position", (HORIZON, 3)), ("rotation_rpy", (HORIZON, 3)),
-                           ("gripper", (HORIZON,))):
-            values = np.asarray(block.get(key), dtype=float)
-            if values.shape != shape or not np.isfinite(values).all():
-                raise ValueError(f"invalid actions: {arm}.{key}")
-            if key == "gripper" and ((values < 0).any() or (values > GRIPPER_MAX[embodiment]).any()):
-                raise ValueError(f"gripper out of range: {arm}")
-    for switch, action in (("car_pose", "velocity_decomposed_odom"),
-                           ("head_pose", "head_pose"), ("lift", "lift")):
-        if return_body.get(switch) is False and action in actions:
-            raise ValueError(f"API returned disabled action: {action}")
 
 
 @dataclass
@@ -213,12 +180,16 @@ class WallxLog:
         if "error" in reply:
             return {"error": reply["error"]}
         summary = {"rows": {}, "gripper_first": {}, "gripper_last": {}}
-        for arm, block in (reply.get("actions") or {}).items():
+        actions = reply.get("actions")
+        if not isinstance(actions, dict):
+            return summary
+        for arm, block in actions.items():
             if not isinstance(block, dict):
                 continue
-            summary["rows"][arm] = len(block.get("position") or [])
-            gripper = block.get("gripper") or []
-            if gripper:
+            position = block.get("position")
+            summary["rows"][arm] = len(position) if np.ndim(position) > 0 else 0
+            gripper = block.get("gripper")
+            if np.ndim(gripper) == 1 and len(gripper):
                 summary["gripper_first"][arm] = float(gripper[0])
                 summary["gripper_last"][arm] = float(gripper[-1])
         return summary
@@ -272,6 +243,16 @@ class WallxLog:
             "latency_ms": round(elapsed_s * 1000, 1),
             "reply": self._reply_summary(reply),
         }
+        if store and isinstance(reply, dict) and isinstance(reply.get("actions"), dict):
+            candidates = {
+                arm: {key: block[key] for key in ("position", "rotation_rpy", "gripper") if key in block}
+                for arm, block in reply["actions"].items()
+                if arm in ("left_ee", "right_ee") and isinstance(block, dict)
+            }
+            for field in ("head_pose", "lift", "velocity_decomposed_odom"):
+                if field in reply["actions"]:
+                    candidates[field] = reply["actions"][field]
+            record["candidate_actions"] = candidates
         line = json.dumps(record, ensure_ascii=False, default=self._json_default)
         with self.lock:
             with (self.root / "calls.jsonl").open("a", encoding="utf-8") as handle:
