@@ -352,3 +352,10 @@ E27 灯座固定在桌面且不通电。灯泡竖直朝上，取下后暂放杏�
 - 记录在对应运行目录的 `captures/calls.jsonl`，每路画面的相对文件路径见清单。传给 `e27_geometry.py` 的 `--index` 使用回执中的 `capture_log_index`，直接支持 `--plan-contact` 和 `--plan-transfer`。同帧另调用 `preview_vla` 时，预测记录仍在 `wallx/calls.jsonl`。两路按会话号和观测版本对齐。
 - EX001 请求把双臂状态、关节和图像绑定在同一包。各相机的采集时差还需用现场时间戳验证。使用现场机前仍需核对 G 夹爪模型、坐标标定和传感器覆盖。
 - 114 项定向测试通过。模拟 EX001 验证原图字节可复查、保存不发起 WALL-X 推理、旧版本提示重选、存储失败后可继续预览，以及选定的规划模型和凭据能传到官方 Agent 的启动配置。
+
+### 2026-11-28 / Codex / 从现场回放定位灯座轴线
+
+- `python e27_grounding.py grounding.json captures/calls.jsonl --index 采集回执编号` 从两路或三路已标定的 RGB 图拟合灯座口三维中心、半径和朝外方向。配置包含 `session_id`、`observation_version`、`socket_id`、`cameras`、`calibrations`、`stationary`、`correspondences_rc` 和 `fit_options`。`correspondences_rc` 的每一行是同一实物点在各路图上的整数 `[行, 列]`，顺序与 `cameras` 一致。标注前核对两路看到的是同一环边上的同一物理点。
+- 每路标定填 `intrinsic_K`、`image_size`（宽、高）、`status=valid`、`rectified=true`、`mount` 和 `T_mount_from_optical`。固定相机 `mount=ex001_body`，腕相机用 `left_ee` 或 `right_ee`。变换把光学坐标变到对应安装坐标，平移用米。腕相机按原记录的裸法兰位置和姿态计算当前机体外参。固定相机的变换应对应采集时的头部状态。图像尺寸和原字节摘要参与核对。本节点直接处理与整流内参相符的像素，未整流的原图需要使用对应的相机整流流程。
+- 可把上述配置去掉会话号和版本后放入 `grasp_search.socket_grounding` 或 `contact_plan.socket_grounding`。`e27_geometry.py` 直接用同一条日志构建轴线，通过目标灯座 ID 后用于抓取、旋拧或纯轴向试提。分开保存的 WALL-X 预览仍可按同一版本对照。预抓取零方位以机体 X/Y 随灯座倾角一起旋转，避免近竖直测量噪声改变 90°。
+- 116 项离线测试通过，覆盖不同腕姿下的轴线回放、灯座 ID 串换、图像替换、分辨率不符，以及由回放轴线直接生成预抓取与旋拧候选。当前输入需要标注对应点和现场确认的标定。

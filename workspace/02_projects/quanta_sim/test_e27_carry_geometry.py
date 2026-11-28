@@ -15,6 +15,7 @@ from e27_transfer import HeldBulb, TransferLimits, TrayInterior
 from e27_urdf import HELD_BULB_GEOM, attach_held_bulb
 from e27_vla_review import ApproachLimits
 from test_e27_geometry import ARMS, LIMITS, checker, model, model_xml, preview_record, recorded_path
+from test_e27_grounding import write_grounding_capture
 
 
 def contact_model_xml(socket_z):
@@ -175,6 +176,20 @@ class CarryGeometryTests(unittest.TestCase):
             self.assertTrue(independent["accepted_model_path"], independent)
             self.assertEqual(independent["candidate_motion"], result["candidate_motion"])
             self.assertEqual(independent["wallx_motion"], {"status": "unavailable"})
+            captures = root / "captures"
+            index, grounding = write_grounding_capture(
+                captures, state=state, extra_state=record["extra_state"], reference=reference,
+                socket_id="moved-socket", center=[0, 0.5, 0.698],
+            )
+            contact_plan["socket_grounding"] = grounding
+            saved_axis = contact_plan.pop("socket_axis")
+            scene.write_text(json.dumps(setup), encoding="utf-8")
+            result = review_setup(scene, captures / "calls.jsonl", index, plan_contact=True)
+            self.assertTrue(result["accepted_model_path"], result)
+            self.assertAlmostEqual(result["candidate_motion"]["net_axis_rotation_rad"], 0.4)
+            self.assertEqual(result["grounded_socket_axis"]["state_version"], reference["observation_version"])
+            contact_plan.pop("socket_grounding")
+            contact_plan["socket_axis"] = saved_axis
 
             contact_plan.update(phase="trial_lift",
                                 parameters={"lift_m": 0.001, "max_lift_m": 0.002, "max_flange_step_m": 0.001})

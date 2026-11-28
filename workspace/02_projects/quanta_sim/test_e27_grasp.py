@@ -20,6 +20,17 @@ APPROACH = ApproachLimits(0.1, 0.2, 0.005, 0.003, 0.05, 0.002, 0.02, 0.01, 0.01,
 
 
 class GraspCandidateTests(unittest.TestCase):
+    def test_measured_noise_near_vertical_preserves_grasp_azimuth(self):
+        expected = generate_pregrasps(TARGET, AXIS, BAND, {"right": JAW}, **OPTIONS)
+        for outward in ((1e-8, -1e-9, 1), (-1e-9, 1e-8, 1)):
+            measured = generate_pregrasps(TARGET, replace(AXIS, outward=outward), BAND,
+                                          {"right": JAW}, **OPTIONS)
+            for candidate, reference in zip(measured, expected, strict=True):
+                actual = Rotation.from_euler("xyz", candidate.rotation_rpy)
+                nominal = Rotation.from_euler("xyz", reference.rotation_rpy)
+                self.assertLess((nominal.inv() * actual).magnitude(), 1e-7)
+                np.testing.assert_allclose(candidate.pregrasp_position_m, reference.pregrasp_position_m, atol=1e-8)
+
     def test_tilted_socket_keeps_contact_center_and_uses_local_jaw_axes(self):
         outward = Rotation.from_euler("y", 0.25).apply([0, 0, 1])
         point = np.array(AXIS.point_m)

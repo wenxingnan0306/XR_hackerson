@@ -80,7 +80,7 @@ def generate_pregrasps(
     target: Target, axis: SocketAxis, band: ContactBand, jaws, *,
     azimuths_rad, standoff_m: float, pad_clearance_m: float, max_coaxial_error_m: float,
 ):
-    """Enumerate candidates from measured geometry without selecting a controller."""
+    """Enumerate candidates with a body-frame azimuth reference tilted to the socket."""
     if (target.bulb_id, target.socket_id) != (band.bulb_id, band.socket_id):
         raise ValueError("contact band does not belong to the locked bulb and socket")
     if not set(jaws) or not set(jaws) <= set(ARMS):
@@ -97,9 +97,9 @@ def generate_pregrasps(
 
     outward = _unit_axis(axis.outward)
     point = _vector(axis.point_m, "socket mouth")
-    reference = np.eye(3)[np.argmin(np.abs(outward))]
-    radial_x = _unit_axis(reference - (reference @ outward) * outward)
-    radial_y = np.cross(outward, radial_x)
+    # Tilt both body reference axes together so measurement noise cannot swap them.
+    tilt, _ = Rotation.align_vectors([outward], [[0, 0, 1]])
+    radial_x, radial_y = tilt.apply([[1, 0, 0], [0, 1, 0]])
     center = _vector(band.center_m, "measured bulb contact center")
     axial_height = (center - point) @ outward
     if axial_height < band.usable_axial_span_m / 2:

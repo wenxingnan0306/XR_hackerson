@@ -10,6 +10,7 @@ from scipy.spatial.transform import Rotation
 
 from e27_geometry import ArmBinding, PairedArmSweep, SweepLimits, review_setup
 from e27_vla_review import ApproachLimits, ArmPath, review_logged_preview
+from test_e27_grounding import write_grounding_capture
 from test_e27_urdf import FLANGES, OBSTACLES, URDF
 
 
@@ -223,6 +224,24 @@ class GeometrySweepTests(unittest.TestCase):
             result = review_setup(root / "site.json", root / "calls.jsonl", 3, search_grasps=True)
             self.assertTrue(result["accepted_model_path"])
             self.assertEqual(result["wallx_review"]["reasons"], ("invalid_wallx_candidate",))
+            captures = root / "captures"
+            index, grounding = write_grounding_capture(
+                captures, state=record["state"], extra_state=record["extra_state"],
+                reference={"session_id": "capture-session", "observation_version": 7},
+                socket_id="socket", center=[0.3, 0.5, 0.6],
+            )
+            search["socket_grounding"] = grounding
+            search.pop("socket_axis")
+            (root / "site.json").write_text(json.dumps(setup), encoding="utf-8")
+            result = review_setup(root / "site.json", captures / "calls.jsonl", index, search_grasps=True)
+            self.assertTrue(result["accepted_model_path"], result)
+            self.assertEqual(result["wallx_review"], {"status": "unavailable"})
+            self.assertEqual(result["grounded_socket_axis"]["socket_id"], "socket")
+            np.testing.assert_allclose(result["grounded_socket_axis"]["axis"]["point_m"], [0.3, 0.5, 0.6], atol=1e-8)
+            grounding["socket_id"] = "lookalike"
+            (root / "site.json").write_text(json.dumps(setup), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "selected socket"):
+                review_setup(root / "site.json", captures / "calls.jsonl", index, search_grasps=True)
             search["observation_version"] = 6
             (root / "site.json").write_text(json.dumps(setup), encoding="utf-8")
             with self.assertRaisesRegex(ValueError, "different EX001 observation"):

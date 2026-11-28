@@ -23,7 +23,7 @@ from e27_offline import (ARMS, ReleaseFrame, SocketAxis, TurnLimits, inspect_wal
 from e27_transfer import HeldBulb, TransferLimits, TrayInterior, plan_transfer_step
 from e27_urdf import HELD_BULB_GEOM, attach_held_bulb, compile_urdf_scene
 from e27_vla_review import (ApproachLimits, SweptGeometry, _paths, logged_observation, logged_preview_inputs,
-                            review_wallx_pregrasp)
+                            read_logged_record, review_wallx_pregrasp)
 from e27_workflow import select_target
 
 
@@ -320,7 +320,22 @@ class PairedArmSweep:
         return self.inspect(request, paths).geometry
 
 
-def _search_grasps(setup, request, reply, *, limits, swept_check):
+def _selected_axis(scene, socket_id, *, record, log_root):
+    if "socket_grounding" not in scene:
+        return SocketAxis(**scene["socket_axis"]), {}
+    from e27_grounding import ground_recorded_rgb_rim
+
+    options = dict(scene["socket_grounding"])
+    if options.get("socket_id") != socket_id:
+        raise ValueError("rim evidence must identify the selected socket")
+    grounded = ground_recorded_rgb_rim(
+        record, log_root, session_id=scene["session_id"], observation_version=scene["observation_version"],
+        **options,
+    )
+    return grounded.axis, {"grounded_socket_axis": asdict(grounded)}
+
+
+def _search_grasps(setup, request, reply, *, limits, swept_check, record, log_root):
     search = setup["grasp_search"]
     if (search["session_id"], search["observation_version"]) != (setup["session_id"], setup["observation_version"]):
         raise ValueError("grasp scene uses a different EX001 observation")
@@ -328,8 +343,9 @@ def _search_grasps(setup, request, reply, *, limits, swept_check):
         search["seated_pairs"], search["tray_id"], socket_hint=search.get("socket_hint"),
         bulb_hint=search.get("bulb_hint"), protected_ids=search.get("protected_ids", ()),
     )
+    axis, grounding = _selected_axis(search, target.socket_id, record=record, log_root=log_root)
     candidates = generate_pregrasps(
-        target, SocketAxis(**search["socket_axis"]), ContactBand(**search["contact_band"]),
+        target, axis, ContactBand(**search["contact_band"]),
         {name: JawCalibration(**calibration) for name, calibration in search["jaws"].items()},
         azimuths_rad=search["azimuths_rad"], standoff_m=search["standoff_m"],
         pad_clearance_m=search["pad_clearance_m"], max_coaxial_error_m=search["max_coaxial_error_m"],
@@ -342,19 +358,21 @@ def _search_grasps(setup, request, reply, *, limits, swept_check):
     ]
     if screened is None:
         return {"accepted_model_path": False, "selected_grasp": None, "harness_candidates": considered,
-                "wallx_review": None, "reasons": ("no_eligible_pregrasp",)}
+                "wallx_review": None, "reasons": ("no_eligible_pregrasp",), **grounding}
     candidate = screened.candidate
-    try:
-        wallx = review_wallx_pregrasp(
-            request, reply, arm=candidate.arm, flange_goal_m=candidate.pregrasp_position_m,
-            flange_goal_rpy=candidate.rotation_rpy, limits=limits, swept_check=swept_check,
-        )
-    except (TypeError, ValueError, KeyError) as error:
-        wallx_review = {"accepted": False, "reasons": ("invalid_wallx_candidate",), "error": str(error)}
-    else:
-        wallx_review = {"accepted": wallx.accepted, **asdict(wallx)}
+    wallx_review = {"status": "unavailable"}
+    if reply is not None:
+        try:
+            wallx = review_wallx_pregrasp(
+                request, reply, arm=candidate.arm, flange_goal_m=candidate.pregrasp_position_m,
+                flange_goal_rpy=candidate.rotation_rpy, limits=limits, swept_check=swept_check,
+            )
+        except (TypeError, ValueError, KeyError) as error:
+            wallx_review = {"accepted": False, "reasons": ("invalid_wallx_candidate",), "error": str(error)}
+        else:
+            wallx_review = {"accepted": wallx.accepted, **asdict(wallx)}
     return {"accepted_model_path": True, "selected_grasp": asdict(candidate), "harness_candidates": considered,
-            "wallx_review": wallx_review, "reasons": ()}
+            "wallx_review": wallx_review, "reasons": (), **grounding}
 
 
 def _carry_scene(setup):
@@ -423,8 +441,8 @@ def _contact_scene(setup):
     return held, HeldContacts(held.arm, tuple(scene["contact_pad_geoms"]))
 
 
-def _review_contact(scene, request, reply, held, *, sweep, margins):
-    axis = SocketAxis(**scene["socket_axis"])
+def _review_contact(scene, request, reply, held, *, sweep, margins, record, log_root):
+    axis, grounding = _selected_axis(scene, scene["socket_id"], record=record, log_root=log_root)
     parameters = dict(scene["parameters"])
     offset = scene["flange_to_grasp_m"]
     phase = scene["phase"]
@@ -447,7 +465,7 @@ def _review_contact(scene, request, reply, held, *, sweep, margins):
         "contact_phase": phase, "arm": held.arm, "bulb_id": held.bulb_id, "socket_id": scene["socket_id"],
         "collision_scope": "robot_and_exposed_bulb", "thread_contact_modeled": False,
         "candidate_motion": inspect_wallx_turn(request, candidate, **diagnostics),
-        "wallx_motion": wallx, **_review_path(request, candidate, sweep=sweep, **margins),
+        "wallx_motion": wallx, **grounding, **_review_path(request, candidate, sweep=sweep, **margins),
     }
 
 
@@ -497,11 +515,7 @@ def review_setup(
         obstacles=setup["obstacles"], attached_pairs=setup.get("attached_pairs", ()),
         limits=SweepLimits(**setup["sweep_limits"]), held_contacts=held_contacts,
     )
-    with log_path.open(encoding="utf-8") as log:
-        records = (json.loads(line) for line in log if line.strip())
-        selected = [record for record in records if record.get("index") == index]
-    if len(selected) != 1:
-        raise ValueError("candidate index must identify exactly one record in the log")
+    record = read_logged_record(log_path, index)
     checked = None
 
     def collect(request, paths):
@@ -509,21 +523,22 @@ def review_setup(
         checked = sweep.inspect(request, paths)
         return checked.geometry
 
-    record = selected[0]
     reference = {"session_id": setup["session_id"], "observation_version": setup["observation_version"]}
-    if (plan_transfer or plan_contact) and record.get("kind") == "capture":
+    if (search_grasps or plan_transfer or plan_contact) and record.get("kind") == "capture":
         request, reply = logged_observation(record, **reference), None
     else:
         request, reply = logged_preview_inputs(record, **reference)
     if plan_transfer or plan_contact:
         margins = {name: setup["approach_limits"][name] for name in ("min_clearance_m", "min_joint_margin_rad")}
         if plan_contact:
-            details = _review_contact(setup["contact_plan"], request, reply, held, sweep=sweep, margins=margins)
+            details = _review_contact(setup["contact_plan"], request, reply, held, sweep=sweep, margins=margins,
+                                      record=record, log_root=log_path.parent)
         else:
             details = _review_transfer(request, held, tray, transfer_limits, sweep=sweep, margins=margins)
     elif search_grasps:
         limits = ApproachLimits(**setup["approach_limits"])
-        details = _search_grasps(setup, request, reply, limits=limits, swept_check=sweep)
+        details = _search_grasps(setup, request, reply, limits=limits, swept_check=sweep,
+                                 record=record, log_root=log_path.parent)
     else:
         limits = ApproachLimits(**setup["approach_limits"])
         review = review_wallx_pregrasp(

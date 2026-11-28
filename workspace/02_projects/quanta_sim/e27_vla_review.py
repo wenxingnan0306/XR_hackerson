@@ -1,5 +1,6 @@
 """Read-only review of WALL-X EX001 free-space pre-grasp predictions."""
 
+import json
 from dataclasses import dataclass
 
 import numpy as np
@@ -138,6 +139,15 @@ def review_wallx_pregrasp(
     if measured.min_joint_margin_rad <= 0 or measured.min_joint_margin_rad < limits.min_joint_margin_rad:
         reasons.append("joint_margin_below_limit")
     return ApproachReview(tuple(reasons), metrics)
+
+
+def read_logged_record(log_path, index):
+    with log_path.open(encoding="utf-8") as log:
+        records = (json.loads(line) for line in log if line.strip())
+        selected = [record for record in records if record.get("index") == index]
+    if len(selected) != 1:
+        raise ValueError("the index must identify exactly one record in the log")
+    return selected[0]
 
 
 def logged_observation(record, *, session_id, observation_version):

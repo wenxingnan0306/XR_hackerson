@@ -1,11 +1,19 @@
 """Ground a selected socket rim in calibrated EX001 observations."""
 
-from dataclasses import dataclass
+import argparse
+import hashlib
+import io
+import json
+from dataclasses import asdict, dataclass
+from pathlib import Path
 
 import numpy as np
+from PIL import Image
+from scipy.spatial.transform import Rotation
 
-from e27_offline import SocketAxis, fit_socket_axis
-from uni_robot_agent.services.environment.snapshots import CapturedObservation
+from e27_offline import ARMS, SocketAxis, _measured_pose, _sync_state, fit_socket_axis
+from e27_vla_review import logged_observation, read_logged_record
+from uni_robot_agent.services.environment.snapshots import CameraFrame, CapturedObservation
 from uni_robot_agent.tools.scene.geometry import project_pixels
 from uni_robot_agent.tools.scene.triangulation import triangulate
 
@@ -91,3 +99,69 @@ def ground_rgb_rim(
             raise ValueError("unusable rim correspondence: " + ", ".join(result["reasons"]))
         points.append(result["point_xyz"])
     return _axis(snapshot, socket_id, "calibrated_rgb", cameras, points, fit_options)
+
+
+def _recorded_camera(metadata, root, name, calibration, state):
+    path = (root / metadata["file"]).resolve()
+    if not path.is_relative_to(root):
+        raise ValueError(f"{name} image must belong to the selected EX001 log directory")
+    raw = path.read_bytes()
+    digest = hashlib.sha256(raw).hexdigest()
+    if len(raw) != metadata["bytes"] or metadata["sha256"] not in (digest, digest[:16]):
+        raise ValueError(f"{name} image does not match the selected capture")
+    with Image.open(io.BytesIO(raw)) as image:
+        if image.size != tuple(calibration["image_size"]):
+            raise ValueError(f"{name} image size does not match the calibration")
+        rgb = np.asarray(image.convert("RGB"))
+    optical = np.asarray(calibration["T_mount_from_optical"], dtype=float)
+    if optical.shape != (4, 4):
+        raise ValueError(f"{name} needs a 4x4 optical-to-mount transform")
+    mount = calibration["mount"]
+    if mount in ARMS.values():
+        position, rpy, _ = _measured_pose(state, mount)
+        body_from_flange = np.eye(4)
+        body_from_flange[:3, :3] = Rotation.from_euler("xyz", rpy).as_matrix()
+        body_from_flange[:3, 3] = position
+        optical = body_from_flange @ optical
+    elif mount != BODY_FRAME:
+        raise ValueError(f"{name} mount must name the EX001 body or an arm flange")
+    return CameraFrame(rgb=rgb, intrinsic_K=np.asarray(calibration["intrinsic_K"], dtype=float),
+                       T_world_from_optical=optical,
+                       calibration={"status": calibration["status"], "world_frame": BODY_FRAME,
+                                    "rectified": calibration["rectified"]})
+
+
+def ground_recorded_rgb_rim(
+    record, log_root: Path, *, session_id, observation_version, socket_id, cameras, calibrations,
+    correspondences_rc, stationary, fit_options,
+):
+    """Recover a socket axis from the exact stored EX001 images and flange poses."""
+    request = logged_observation(record, session_id=session_id, observation_version=observation_version)
+    state = _sync_state(request)
+    root = log_root.resolve()
+    cameras = tuple(cameras)
+    frames = {name: _recorded_camera(record["images"][name], root, name, calibrations[name], state)
+              for name in cameras}
+    snapshot = CapturedObservation(session_id, observation_version, record["time"], state, frames)
+    return ground_rgb_rim(snapshot, socket_id=socket_id, cameras=cameras, correspondences_rc=correspondences_rc,
+                          stationary=stationary, **fit_options)
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description="Fit a socket axis from a recorded EX001 RGB capture.")
+    parser.add_argument("setup", type=Path, help="JSON containing the capture reference, calibrations and rim points")
+    parser.add_argument("calls", type=Path, help="the EX001 capture or preview JSONL")
+    parser.add_argument("--index", type=int, required=True)
+    args = parser.parse_args(argv)
+    try:
+        setup = json.loads(args.setup.read_text(encoding="utf-8"))
+        record = read_logged_record(args.calls, args.index)
+        grounded = ground_recorded_rgb_rim(record, args.calls.parent, **setup)
+    except (OSError, ValueError, TypeError, KeyError) as error:
+        parser.error(str(error))
+    print(json.dumps(asdict(grounded), ensure_ascii=False, allow_nan=False))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
