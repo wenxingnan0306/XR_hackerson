@@ -19,8 +19,8 @@ class ThreadFrame:
     socket_id: str
     axial_position_m: float
     axial_error_m: float
-    socket_translation_m: float
-    socket_rotation_rad: float
+    socket_translation_m: float | None
+    socket_rotation_rad: float | None
     grip_drift_m: float
     thread_engaged: bool | None
     marker: BulbMarker | None = None
@@ -31,8 +31,8 @@ class TurnEvidenceLimits:
     measured_lead_m: float
     axial_slack_m: float
     angular_slack_rad: float
-    max_socket_translation_m: float
-    max_socket_rotation_rad: float
+    max_socket_translation_m: float | None
+    max_socket_rotation_rad: float | None
     max_grip_drift_m: float
 
 
@@ -45,7 +45,7 @@ class TurnAssessment:
 
 def assess_thread_turn(
     before: ThreadFrame, after: ThreadFrame, *, commanded_turn_rad: float, loosening_direction: int,
-    limits: TurnEvidenceLimits,
+    limits: TurnEvidenceLimits, socket_fixed: bool = False,
 ) -> TurnAssessment:
     """Compare two valid captures of the same bulb and socket.
 
@@ -54,7 +54,12 @@ def assess_thread_turn(
     direction in both frames. Errors describe bounds, rather than variances.
     This function accepts observations of the bulb; wrist yaw is not an input.
     """
-    if (not all(isfinite(value) and value >= 0 for value in vars(limits).values())
+    socket_limits = (limits.max_socket_translation_m, limits.max_socket_rotation_rad)
+    check_socket = socket_fixed is not True or any(limit is not None for limit in socket_limits)
+    error_limits = (limits.measured_lead_m, limits.axial_slack_m, limits.angular_slack_rad, limits.max_grip_drift_m)
+    if check_socket:
+        error_limits += socket_limits
+    if (not all(value is not None and isfinite(value) and value >= 0 for value in error_limits)
             or limits.measured_lead_m <= 0 or type(loosening_direction) is not int
             or loosening_direction not in (-1, 1) or not isfinite(commanded_turn_rad)
             or not 0 < commanded_turn_rad * loosening_direction < pi):
@@ -67,15 +72,19 @@ def assess_thread_turn(
             or before.capture_id == after.capture_id):
         raise ValueError("turn evidence needs separate, increasing captures")
     for frame in (before, after):
-        errors = (frame.axial_error_m, frame.socket_translation_m, frame.socket_rotation_rad, frame.grip_drift_m)
-        if not isfinite(frame.axial_position_m) or not all(isfinite(value) and value >= 0 for value in errors):
+        errors = (frame.axial_error_m, frame.grip_drift_m)
+        if check_socket:
+            errors += (frame.socket_translation_m, frame.socket_rotation_rad)
+        if (not isfinite(frame.axial_position_m)
+                or not all(value is not None and isfinite(value) and value >= 0 for value in errors)):
             raise ValueError("position and measurement error bounds must be finite")
         marker = frame.marker
         if marker is not None and (not marker.identity or not isfinite(marker.azimuth_rad)
                                    or not isfinite(marker.error_rad) or marker.error_rad < 0):
             raise ValueError("invalid bulb marker observation")
-    if any(frame.socket_translation_m > limits.max_socket_translation_m
-           or frame.socket_rotation_rad > limits.max_socket_rotation_rad for frame in (before, after)):
+    if check_socket and any(frame.socket_translation_m > limits.max_socket_translation_m
+                            or frame.socket_rotation_rad > limits.max_socket_rotation_rad
+                            for frame in (before, after)):
         return TurnAssessment("socket_moved")
     if any(frame.grip_drift_m > limits.max_grip_drift_m for frame in (before, after)):
         return TurnAssessment("grip_slipped")

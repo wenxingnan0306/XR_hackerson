@@ -38,6 +38,17 @@ class ThreadEvidenceTests(unittest.TestCase):
         self.assertEqual(self.observe(start, frame(2, position=0.01004)).status, "insufficient_evidence")
         self.assertEqual(self.observe(start, frame(2, position=0.011)).status, "contradictory_axial_motion")
 
+    def test_fixed_socket_does_not_require_unmeasured_fixture_displacement(self):
+        before, after = (replace(frame(version, position=position), socket_translation_m=None,
+                                 socket_rotation_rad=None)
+                         for version, position in ((1, 0.01), (2, 0.01019)))
+        limits = replace(LIMITS, max_socket_translation_m=None, max_socket_rotation_rad=None)
+        result = assess_thread_turn(before, after, commanded_turn_rad=0.5, loosening_direction=1,
+                                    limits=limits, socket_fixed=True)
+        self.assertEqual(result.status, "axial_progress_only")
+        with self.assertRaisesRegex(ValueError, "bounds"):
+            assess_thread_turn(before, after, commanded_turn_rad=0.5, loosening_direction=1, limits=limits)
+
     def test_apparent_rotation_cannot_hide_moving_socket_slip_or_wrong_pitch(self):
         before = frame(1, marker=BulbMarker("print", 0, 0.01))
         after = frame(2, marker=BulbMarker("print", 0.48, 0.01))

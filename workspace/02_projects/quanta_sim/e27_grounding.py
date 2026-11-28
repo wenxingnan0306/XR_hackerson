@@ -76,16 +76,8 @@ def ground_depth_rim(
     return _axis(snapshot, socket_id, "aligned_depth", (camera,), calibrated["points_xyz"], fit_options)
 
 
-def ground_rgb_rim(
-    snapshot: CapturedObservation, *, socket_id, cameras, correspondences_rc,
-    stationary: bool, **fit_options,
-) -> GroundedAxis:
-    """Triangulate corresponding rim landmarks from a stationary frozen snapshot.
-
-    Each correspondence supplies one pixel per distinct camera, in camera order.
-    Landmarks must refer to the same physical points, not equally spaced samples
-    from different view-dependent silhouettes.
-    """
+def triangulate_rgb_points(snapshot: CapturedObservation, *, cameras, correspondences_rc, stationary: bool):
+    """Triangulate corresponding physical points in a stationary recorded view."""
     cameras = tuple(cameras)
     if stationary is not True:
         raise ValueError("reacquire views while the socket and both cameras are stationary")
@@ -96,8 +88,19 @@ def ground_rgb_rim(
     for correspondence in correspondences_rc:
         result = triangulate(frames, correspondence)
         if not result["valid"]:
-            raise ValueError("unusable rim correspondence: " + ", ".join(result["reasons"]))
+            raise ValueError("unusable landmark correspondence: " + ", ".join(result["reasons"]))
         points.append(result["point_xyz"])
+    return points
+
+
+def ground_rgb_rim(
+    snapshot: CapturedObservation, *, socket_id, cameras, correspondences_rc,
+    stationary: bool, **fit_options,
+) -> GroundedAxis:
+    """Fit a rim using the same physical points in distinct calibrated views."""
+    cameras = tuple(cameras)
+    points = triangulate_rgb_points(snapshot, cameras=cameras, correspondences_rc=correspondences_rc,
+                                    stationary=stationary)
     return _axis(snapshot, socket_id, "calibrated_rgb", cameras, points, fit_options)
 
 
@@ -131,18 +134,25 @@ def _recorded_camera(metadata, root, name, calibration, state):
                                     "rectified": calibration["rectified"]})
 
 
-def ground_recorded_rgb_rim(
-    record, log_root: Path, *, session_id, observation_version, socket_id, cameras, calibrations,
-    correspondences_rc, stationary, fit_options,
-):
-    """Recover a socket axis from the exact stored EX001 images and flange poses."""
+def recorded_rgb_snapshot(record, log_root: Path, *, session_id, observation_version, cameras, calibrations):
+    """Load the calibrated images and flange poses belonging to this EX001 frame."""
     request = logged_observation(record, session_id=session_id, observation_version=observation_version)
     state = _sync_state(request)
     root = log_root.resolve()
     cameras = tuple(cameras)
     frames = {name: _recorded_camera(record["images"][name], root, name, calibrations[name], state)
               for name in cameras}
-    snapshot = CapturedObservation(session_id, observation_version, record["time"], state, frames)
+    return CapturedObservation(session_id, observation_version, record["time"], state, frames)
+
+
+def ground_recorded_rgb_rim(
+    record, log_root: Path, *, session_id, observation_version, socket_id, cameras, calibrations,
+    correspondences_rc, stationary, fit_options,
+):
+    """Recover a socket axis from the exact stored EX001 images and flange poses."""
+    cameras = tuple(cameras)
+    snapshot = recorded_rgb_snapshot(record, log_root, session_id=session_id, observation_version=observation_version,
+                                     cameras=cameras, calibrations=calibrations)
     return ground_rgb_rim(snapshot, socket_id=socket_id, cameras=cameras, correspondences_rc=correspondences_rc,
                           stationary=stationary, **fit_options)
 

@@ -259,46 +259,60 @@ class ReleaseFrame:
     thread_clearance_m: float
     clearance_error_m: float
     bulb_to_gripper_drift_m: float
-    socket_translation_m: float
-    socket_rotation_rad: float
+    socket_translation_m: float | None = None
+    socket_rotation_rad: float | None = None
+    flange_rise_m: float | None = None
+    bulb_rise_m: float | None = None
 
 
 def release_evidence(
     frames, *, lift_started_after: int, min_clearance_m: float,
-    max_grip_drift_m: float, max_socket_translation_m: float, max_socket_rotation_rad: float,
+    max_grip_drift_m: float, max_socket_translation_m: float | None = None,
+    max_socket_rotation_rad: float | None = None, socket_fixed: bool = False,
+    min_probe_rise_m: float | None = None,
 ):
     """Classify independent measurements taken during a bounded trial lift.
 
     Clearance is the lowest thread point relative to the socket mouth along
     the socket axis. The measurements must track the same bulb and socket.
-    Pass an empty sequence when identity is uncertain or the interface is hidden.
+    A measured rise references the pre-probe frame for both flange and bulb.
+    Without that independent baseline, require two post-probe observations.
     """
-    thresholds = (min_clearance_m, max_grip_drift_m, max_socket_translation_m, max_socket_rotation_rad)
-    if not all(np.isfinite(value) and value >= 0 for value in thresholds):
+    socket_limits = (max_socket_translation_m, max_socket_rotation_rad)
+    check_socket = socket_fixed is not True or any(limit is not None for limit in socket_limits)
+    thresholds = (min_clearance_m, max_grip_drift_m) + (socket_limits if check_socket else ())
+    if not all(value is not None and np.isfinite(value) and value >= 0 for value in thresholds):
         raise ValueError("release thresholds must be finite and nonnegative")
+    if min_probe_rise_m is not None and (not np.isfinite(min_probe_rise_m) or min_probe_rise_m <= 0):
+        raise ValueError("the minimum observed probe rise must be positive")
     frames = tuple(frames)
-    if len(frames) < 2:
+    if not frames or (min_probe_rise_m is None and len(frames) < 2):
         return "insufficient_evidence"
     previous = lift_started_after
     captures = set()
     identity = (frames[0].bulb_id, frames[0].socket_id)
     for frame in frames:
-        nonnegative = (
-            frame.clearance_error_m, frame.bulb_to_gripper_drift_m,
-            frame.socket_translation_m, frame.socket_rotation_rad,
-        )
+        nonnegative = (frame.clearance_error_m, frame.bulb_to_gripper_drift_m)
+        if check_socket:
+            nonnegative += (frame.socket_translation_m, frame.socket_rotation_rad)
         if (type(frame.sequence) is not int or frame.sequence <= previous
                 or not all(identity) or (frame.bulb_id, frame.socket_id) != identity
                 or not frame.capture_id or frame.capture_id in captures
                 or not np.isfinite(frame.thread_clearance_m)
-                or not all(np.isfinite(value) and value >= 0 for value in nonnegative)):
+                or not all(value is not None and np.isfinite(value) and value >= 0 for value in nonnegative)):
             return "insufficient_evidence"
         captures.add(frame.capture_id)
         previous = frame.sequence
-        if frame.socket_translation_m > max_socket_translation_m or frame.socket_rotation_rad > max_socket_rotation_rad:
+        if check_socket and (frame.socket_translation_m > max_socket_translation_m
+                             or frame.socket_rotation_rad > max_socket_rotation_rad):
             return "socket_moved"
         if frame.bulb_to_gripper_drift_m > max_grip_drift_m:
             return "grip_slipped"
+    if min_probe_rise_m is not None and not all(
+        rise is not None and np.isfinite(rise) and rise >= min_probe_rise_m
+        for frame in frames for rise in (frame.flange_rise_m, frame.bulb_rise_m)
+    ):
+        return "insufficient_evidence"
     if all(frame.thread_clearance_m - frame.clearance_error_m > min_clearance_m for frame in frames):
         return "released"
     return "insufficient_evidence"

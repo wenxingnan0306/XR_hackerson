@@ -359,3 +359,10 @@ E27 灯座固定在桌面且不通电。灯泡竖直朝上，取下后暂放杏�
 - 每路标定填 `intrinsic_K`、`image_size`（宽、高）、`status=valid`、`rectified=true`、`mount` 和 `T_mount_from_optical`。固定相机 `mount=ex001_body`，腕相机用 `left_ee` 或 `right_ee`。变换把光学坐标变到对应安装坐标，平移用米。腕相机按原记录的裸法兰位置和姿态计算当前机体外参。固定相机的变换应对应采集时的头部状态。图像尺寸和原字节摘要参与核对。本节点直接处理与整流内参相符的像素，未整流的原图需要使用对应的相机整流流程。
 - 可把上述配置去掉会话号和版本后放入 `grasp_search.socket_grounding` 或 `contact_plan.socket_grounding`。`e27_geometry.py` 直接用同一条日志构建轴线，通过目标灯座 ID 后用于抓取、旋拧或纯轴向试提。分开保存的 WALL-X 预览仍可按同一版本对照。预抓取零方位以机体 X/Y 随灯座倾角一起旋转，避免近竖直测量噪声改变 90°。
 - 116 项离线测试通过，覆盖不同腕姿下的轴线回放、灯座 ID 串换、图像替换、分辨率不符，以及由回放轴线直接生成预抓取与旋拧候选。当前输入需要标注对应点和现场确认的标定。
+
+### 2026-11-28 / Codex / 固定灯座的试提回放
+
+- 用户确认灯座固定在桌面上。一个场景内沿用已标定的灯座口和轴线。A4 或 B 榜换工装位置时重新定位。已配置固定灯座的旋拧和试提判断可以省掉每段灯座位姿测量，灯座位移字段可留空。
+- `python e27_release_replay.py probe.json captures/calls.jsonl` 读取标定和同一场景内的 `grounded_axis`（轴线工具的 JSON 输出），再比较 `baseline` 与 `after`。配置填写 `session_id`、`bulb_id`、`arm`（left 或 right）、`cameras`、`calibrations`、`min_clearance_m`、`clearance_error_m`、`max_grip_drift_m` 和 `min_probe_rise_m`。各观测用 `index`、`observation_version`、`stationary` 和 `bulb_marker_rc`，后帧另填沿轴最低螺纹点的 `thread_end_rc`。标注格式沿用各路的 `[行, 列]`，标记指向同一只灯泡的同一物理点。末端不可见时留空。
+- 回放显示夹爪和灯泡各自的轴向位移、灯泡相对夹爪的滑移，以及最低螺纹到灯座口的间隙。可靠的试提前后两帧即可走有基准的判定。只有夹爪上升、夹持滑移、螺纹仍在口内或被遮挡时，均不会生成脱出凭证。确认脱出后输出的 `release` 可直接填入 `carry_plan.release`，供转运预演继续核验。
+- 120 项离线测试通过，测试回放凭证能推进到转运阶段，并覆盖空提、遮挡、间隙不足、未试提、旧帧和串用其他场景轴线。

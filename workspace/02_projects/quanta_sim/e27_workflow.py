@@ -98,8 +98,10 @@ class Ticket:
 class ProbeLimits:
     min_clearance_m: float
     max_grip_drift_m: float
-    max_socket_translation_m: float
-    max_socket_rotation_rad: float
+    max_socket_translation_m: float | None = None
+    max_socket_rotation_rad: float | None = None
+    socket_fixed: bool = False
+    min_probe_rise_m: float | None = None
 
 
 NEXT = {
@@ -329,6 +331,8 @@ class E27Workflow:
                 max_grip_drift_m=probe_limits.max_grip_drift_m,
                 max_socket_translation_m=probe_limits.max_socket_translation_m,
                 max_socket_rotation_rad=probe_limits.max_socket_rotation_rad,
+                socket_fixed=probe_limits.socket_fixed,
+                min_probe_rise_m=probe_limits.min_probe_rise_m,
             )
             if result in {"socket_moved", "grip_slipped"}:
                 self._accept(newer)
