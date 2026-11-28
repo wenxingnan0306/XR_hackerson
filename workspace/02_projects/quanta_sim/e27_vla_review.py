@@ -82,8 +82,6 @@ def review_wallx_pregrasp(
         raise ValueError("arm must be left or right")
     if not all(np.isfinite(value) and value >= 0 for value in vars(limits).values()):
         raise ValueError("approach limits must be finite and nonnegative")
-    if limits.min_clearance_m <= 0 or limits.min_joint_margin_rad <= 0:
-        raise ValueError("approach needs positive clearance and joint-margin requirements")
     goal = _vector(flange_goal_m, "flange goal position")
     goal_rotation = Rotation.from_euler("xyz", _vector(flange_goal_rpy, "flange goal rotation"))
     paths = _paths(request, reply)
@@ -135,9 +133,9 @@ def review_wallx_pregrasp(
         return ApproachReview(("swept_geometry_unverified",), metrics)
     metrics["min_clearance_m"] = measured.min_clearance_m
     metrics["min_joint_margin_rad"] = measured.min_joint_margin_rad
-    if measured.min_clearance_m < limits.min_clearance_m:
+    if measured.min_clearance_m <= 0 or measured.min_clearance_m < limits.min_clearance_m:
         reasons.append("swept_clearance_below_limit")
-    if measured.min_joint_margin_rad < limits.min_joint_margin_rad:
+    if measured.min_joint_margin_rad <= 0 or measured.min_joint_margin_rad < limits.min_joint_margin_rad:
         reasons.append("joint_margin_below_limit")
     return ApproachReview(tuple(reasons), metrics)
 

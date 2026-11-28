@@ -1,5 +1,6 @@
 import unittest
 from copy import deepcopy
+from dataclasses import replace
 from unittest.mock import Mock
 
 from e27_vla_review import ApproachLimits, SweptGeometry, review_logged_preview, review_wallx_pregrasp
@@ -26,10 +27,10 @@ def request_and_candidate():
 
 
 class WallxApproachTests(unittest.TestCase):
-    def review(self, request, candidate, checker=None, *, goal_rpy=(0, 0, 0)):
+    def review(self, request, candidate, checker=None, *, goal_rpy=(0, 0, 0), limits=LIMITS):
         return review_wallx_pregrasp(
             request, candidate, arm="right", flange_goal_m=[0.53, -0.15, 0.87],
-            flange_goal_rpy=goal_rpy, limits=LIMITS, swept_check=checker,
+            flange_goal_rpy=goal_rpy, limits=limits, swept_check=checker,
         )
 
     def test_requires_swept_geometry_even_for_good_numeric_path(self):
@@ -47,6 +48,14 @@ class WallxApproachTests(unittest.TestCase):
         self.assertFalse(paired_paths["right_ee"].position_m.flags.writeable)
         issues = self.review(request, candidate, lambda *_: SweptGeometry(0.003, 0.02))
         self.assertEqual(set(issues.reasons), {"swept_clearance_below_limit", "joint_margin_below_limit"})
+
+    def test_zero_extra_margins_still_reject_contact_and_joint_limit(self):
+        request, candidate = request_and_candidate()
+        limits = replace(LIMITS, min_clearance_m=0, min_joint_margin_rad=0)
+        close = self.review(request, candidate, lambda *_: SweptGeometry(0.003, 0.02), limits=limits)
+        self.assertTrue(close.accepted)
+        touching = self.review(request, candidate, lambda *_: SweptGeometry(0, 0), limits=limits)
+        self.assertEqual(set(touching.reasons), {"swept_clearance_below_limit", "joint_margin_below_limit"})
 
     def test_b_list_detour_and_moving_observer_are_rejected_without_rewriting(self):
         request, candidate = request_and_candidate()

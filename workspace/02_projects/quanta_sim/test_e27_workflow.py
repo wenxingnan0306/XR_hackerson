@@ -6,6 +6,7 @@ from scipy.spatial.transform import Rotation
 
 from e27_offline import ReleaseFrame, TurnLimits
 from e27_thread_evidence import BulbMarker
+from e27_transfer import TrayLanding
 from e27_workflow import E27Workflow, Fact, Observation, PAUSE_FACTS, ProbeLimits, Step, score_a_case, select_target
 from test_e27_thread_evidence import LIMITS as TURN_EVIDENCE_LIMITS, frame as thread_frame
 from test_e27_transfer import HELD as CARRIED_BULB, LIMITS as CARRY_LIMITS, TRAY as CARRY_TRAY, request as carry_request
@@ -136,11 +137,10 @@ class WorkflowTests(unittest.TestCase):
 
     def test_human_pause_requires_relocalization_and_operator_clearance(self):
         episode = self.engaged_episode(self.new_episode())
-        with self.assertRaisesRegex(ValueError, "intervention requires"):
-            episode.pause_for_interference()
         self.advance(episode, Step.OPEN_FOR_REGRASP, SEATED | {Fact.GRIPPER_OPEN})
         self.advance(episode, Step.CLEAR_FINGERS, PAUSE_FACTS)
         episode.pause_for_interference()
+        self.assertTrue(episode.interference_ready)
         old = episode.observation
         with self.assertRaisesRegex(ValueError, "relocalized"):
             episode.resume(observation(old.target, old.version + 2, *PAUSE_FACTS),
@@ -149,6 +149,39 @@ class WorkflowTests(unittest.TestCase):
             episode.resume(observation(old.target, old.version + 2, *PAUSE_FACTS, Fact.RELOCALIZED),
                            interference_ended_at=old.version + 1, operator_resumed=False)
         self.assertEqual(score_a_case(5, {"fully_out", "in_tray_stable", "no_damage"})["score"], 5)
+
+    def test_pause_request_blocks_new_actions_while_in_flight_step_is_resolved(self):
+        episode = self.engaged_episode(self.new_episode())
+        start = episode.observation
+        ticket = episode.begin(Step.TURN, version=start.version)
+        episode.pause_for_interference()
+        self.assertEqual(episode.allowed_steps, ())
+        self.assertFalse(episode.interference_ready)
+        newer = observation(start.target, start.version + 1, *HOLD, *SEATED, Fact.QUEUE_EMPTY)
+        with self.assertRaisesRegex(ValueError, "pending action"):
+            episode.resume_without_interference(newer, operator_resumed=True)
+        self.assertEqual(episode.finish(ticket, newer, verified_loosening_rad=0.3), "observed")
+        self.assertEqual(episode.allowed_steps, ())
+        self.assertFalse(episode.interference_ready)
+        resumed = replace(newer, version=newer.version + 1, capture_id="after-pause")
+        episode.resume_without_interference(resumed, operator_resumed=True)
+        self.assertIn(Step.TURN, episode.allowed_steps)
+        self.assertEqual(episode.epoch, 1)
+        self.assertNotIn("turn_after_interference", episode.evidence)
+
+    def test_parked_arm_can_wait_for_judge_when_fixture_support_is_observed_but_engagement_is_unknown(self):
+        episode = self.engaged_episode(self.new_episode())
+        self.advance(episode, Step.OPEN_FOR_REGRASP, SEATED | {Fact.GRIPPER_OPEN})
+        self.advance(episode, Step.CLEAR_FINGERS, PAUSE_FACTS)
+        episode.pause_for_interference()
+        old = episode.observation
+        newer = observation(old.target, old.version + 1, *(PAUSE_FACTS - {Fact.THREAD_ENGAGED}))
+        episode.refresh(newer)
+        self.assertTrue(episode.interference_ready)
+        self.assertEqual(episode.allowed_steps, ())
+        post_human = observation(old.target, newer.version + 1, *PAUSE_FACTS, Fact.RELOCALIZED)
+        episode.resume(post_human, interference_ended_at=newer.version, operator_resumed=True)
+        self.assertEqual(episode.allowed_steps, (Step.RESET_WRIST,))
 
     def test_axial_progress_permits_replanning_without_fabricating_first_turn_score(self):
         episode = self.new_episode()
@@ -238,6 +271,46 @@ class WorkflowTests(unittest.TestCase):
                                      held=CARRIED_BULB, tray=CARRY_TRAY, limits=CARRY_LIMITS)
         with self.assertRaisesRegex(ValueError, "retained bulb"):
             episode.observe_transfer_segment(reacquired, observation(start.target, fresh.version + 1, Fact.STOPPED))
+
+    def test_low_release_clears_the_hover_deadlock_without_claiming_placement(self):
+        episode = self.engaged_episode(self.new_episode())
+        self.probe(episode)
+        start = episode.observation
+        ticket = episode.begin(Step.TRANSFER, version=start.version)
+        hover = observation(start.target, start.version + 1, Fact.HELD, Fact.STOPPED)
+        tray = CARRY_TRAY
+        landing = TrayLanding(hover.version, hover.capture_id, start.target.bulb_id, tray.tray_id,
+                              (0.003, 0.005), (-0.02, -0.025), (0.03, 0.04))
+        with self.assertRaisesRegex(ValueError, "landing measurements"):
+            episode.finish(ticket, hover)
+        with self.assertRaisesRegex(ValueError, "current capture"):
+            episode.finish(ticket, hover, landing=replace(landing, capture_id=start.capture_id),
+                           landing_tray=tray, max_release_gap_m=0.006)
+        self.assertEqual(episode.finish(ticket, hover, landing=landing, landing_tray=tray,
+                                        max_release_gap_m=0.004), "tray_release_unverified")
+        overhang = replace(landing, footprint_max_xy_m=(0.07, 0.04))
+        self.assertEqual(episode.finish(ticket, hover, landing=overhang, landing_tray=tray,
+                                        max_release_gap_m=0.006), "tray_release_unverified")
+        self.assertEqual(episode.finish(ticket, hover, landing=landing, landing_tray=tray,
+                                        max_release_gap_m=0.006), "observed")
+        self.assertNotIn(Fact.SUPPORTED_BY_TRAY, episode.observation.facts)
+        self.assertNotIn("in_tray", episode.evidence)
+
+        refreshed = observation(start.target, hover.version + 1, Fact.HELD, Fact.STOPPED)
+        episode.refresh(refreshed)
+        with self.assertRaisesRegex(ValueError, "verified release gap"):
+            episode.begin(Step.OPEN_AT_TRAY, version=refreshed.version)
+        recheck = episode.begin(Step.TRANSFER, version=refreshed.version)
+        actual = observation(start.target, refreshed.version + 1, Fact.HELD, Fact.STOPPED)
+        episode.finish(recheck, actual, landing=replace(landing, sequence=actual.version, capture_id=actual.capture_id),
+                       landing_tray=tray, max_release_gap_m=0.006)
+        opened = episode.begin(Step.OPEN_AT_TRAY, version=actual.version)
+        with self.assertRaisesRegex(ValueError, "physical evidence"):
+            episode.finish(opened, observation(start.target, actual.version + 1, Fact.GRIPPER_OPEN))
+        self.assertEqual(episode.finish(opened, observation(start.target, actual.version + 2,
+                                                          *TRAY, Fact.GRIPPER_OPEN)), "observed")
+        self.assertIn("in_tray", episode.evidence)
+        self.assertNotIn("in_tray_stable", episode.evidence)
 
     def test_moved_lookalike_cannot_earn_points_after_it_is_returned(self):
         episode = self.engaged_episode(self.new_episode())

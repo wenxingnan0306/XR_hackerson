@@ -46,6 +46,39 @@ class TransferCandidate:
     target_in_tray_m: tuple[float, float, float]
 
 
+@dataclass(frozen=True)
+class TrayLanding:
+    sequence: int
+    capture_id: str
+    bulb_id: str
+    tray_id: str
+    gap_m: tuple[float, float]
+    footprint_min_xy_m: tuple[float, float]
+    footprint_max_xy_m: tuple[float, float]
+
+
+def low_release_ready(landing: TrayLanding, tray: TrayInterior, max_release_gap_m: float) -> bool:
+    """Check measured bounds for a near-floor release.
+
+    The gap bounds include measurement uncertainty. The footprint bounds
+    include uncertainty and projected movement along gravity up to landing
+    in this tray's frame. The maximum gap comes from validation with the
+    same bulb, tray and release orientation.
+    """
+    if landing.tray_id != tray.tray_id:
+        raise ValueError("landing observations must reference the locked tray")
+    if not np.isfinite(max_release_gap_m) or max_release_gap_m <= 0:
+        raise ValueError("a measured low-release gap limit is required")
+    gap_lower, gap_upper = _planar(landing.gap_m, "gap interval")
+    lower = _planar(landing.footprint_min_xy_m, "landing footprint minimum")
+    upper = _planar(landing.footprint_max_xy_m, "landing footprint maximum")
+    interior = _planar(tray.half_extents_xy_m, "tray interior half-extents")
+    if gap_lower > gap_upper or np.any(lower >= upper) or np.any(interior <= 0):
+        raise ValueError("need ordered measurements and a positive tray interior")
+    return bool(0 <= gap_lower <= gap_upper <= max_release_gap_m
+                and np.all(lower >= -interior) and np.all(upper <= interior))
+
+
 def _quaternion(value):
     quat = np.asarray(value, dtype=float)
     if quat.shape != (4,) or not np.isfinite(quat).all() or not np.isclose(np.linalg.norm(quat), 1, rtol=0, atol=1e-6):
@@ -71,10 +104,12 @@ def plan_transfer_step(request, *, held: HeldBulb, tray: TrayInterior, limits: T
     """
     if not held.bulb_id or held.arm not in ARMS or not tray.tray_id:
         raise ValueError("need the locked held bulb, active arm and intended tray")
-    if (not all(np.isfinite(value) and value > 0 for value in vars(limits).values())
-            or not np.isfinite(tray.rim_height_m) or tray.rim_height_m < 0
-            or limits.position_tolerance_m >= limits.hover_gap_m):
-        raise ValueError("provide positive transfer bounds and a hover gap with measurement margin")
+    positive_limits = (limits.transit_height_m, limits.hover_gap_m, limits.position_tolerance_m,
+                       limits.max_segment_m, limits.max_flange_step_m)
+    if (not all(np.isfinite(value) and value > 0 for value in positive_limits)
+            or not np.isfinite(limits.rim_margin_m) or limits.rim_margin_m < 0
+            or not np.isfinite(tray.rim_height_m) or tray.rim_height_m < 0):
+        raise ValueError("provide finite transfer bounds and a measured tray rim")
     if limits.transit_height_m < max(tray.rim_height_m + limits.rim_margin_m, limits.hover_gap_m):
         raise ValueError("transit height must clear the tray rim and hover level")
     half = _vector(held.half_extents_m, "held bulb half-extents")
@@ -110,10 +145,8 @@ def plan_transfer_step(request, *, held: HeldBulb, tray: TrayInterior, limits: T
     elif bottom > limits.hover_gap_m + limits.position_tolerance_m:
         stage = "lower_to_hover"
         destination[2] = footprint[2] + limits.hover_gap_m
-    elif bottom <= 0:
-        raise ValueError("the envelope is already on or below the support plane")
     else:
-        return TransferCandidate("verify_tray_support", None, bottom,
+        return TransferCandidate("assess_tray_release", None, bottom,
                                  (*target_xy.tolist(), float(held_center[2])))
 
     travel = tray_rotation.apply(destination - held_center)

@@ -39,9 +39,15 @@ class TransferTests(unittest.TestCase):
                                  LIMITS.max_flange_step_m + 1e-12)
             measured = request(motion[-1])
         self.assertEqual(list(dict.fromkeys(stages)), [
-            "raise_for_transfer", "carry_above_tray", "lower_to_hover", "verify_tray_support",
+            "raise_for_transfer", "carry_above_tray", "lower_to_hover", "assess_tray_release",
         ])
         self.assertAlmostEqual(candidate.held_bottom_in_tray_m, LIMITS.hover_gap_m)
+
+    def test_transfer_hands_off_when_close_to_floor_without_extra_fixed_margin(self):
+        limits = replace(LIMITS, position_tolerance_m=0.006, rim_margin_m=0.0)
+        candidate = plan_transfer_step(request((0.55, 0.2, 0.74)), held=HELD, tray=TRAY, limits=limits)
+        self.assertEqual(candidate.stage, "assess_tray_release")
+        self.assertIsNone(candidate.reply)
 
     def test_tilted_tray_changes_xyz_and_retains_a_selected_zone(self):
         tray_rotation = Rotation.from_euler("x", 0.25)

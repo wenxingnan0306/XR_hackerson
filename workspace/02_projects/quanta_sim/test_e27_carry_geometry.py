@@ -37,7 +37,7 @@ class CarryGeometryTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "measured pad contacts"):
             checker(loaded, attached_pairs=(("right_pad", HELD_BULB_GEOM),))
 
-    def test_transfer_cli_uses_a_proven_release_and_waits_for_tray_support(self):
+    def test_transfer_cli_uses_a_proven_release_and_leaves_landing_for_observation(self):
         m = model(obstacle_y=0.8)
         request, paths = recorded_path(m, [0] * 33)
         record = preview_record(request, paths)
@@ -67,8 +67,8 @@ class CarryGeometryTests(unittest.TestCase):
             (root / "site.json").write_text(json.dumps(setup), encoding="utf-8")
             (root / "calls.jsonl").write_text(json.dumps(record) + "\n", encoding="utf-8")
             result = review_setup(root / "site.json", root / "calls.jsonl", 3, plan_transfer=True)
-            self.assertEqual(result["carry_stage"], "verify_tray_support")
-            self.assertEqual(result["reasons"], ("tray_support_unverified",))
+            self.assertEqual(result["carry_stage"], "assess_tray_release")
+            self.assertEqual(result["reasons"], ("tray_release_unverified",))
 
             carry["tray"]["floor_center_m"] = [0.4, 0.55, 0.64]
             (root / "site.json").write_text(json.dumps(setup), encoding="utf-8")

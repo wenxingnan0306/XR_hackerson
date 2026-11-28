@@ -382,22 +382,23 @@ def _carry_scene(setup):
 
 def _review_transfer(request, held, tray, limits, *, sweep, approach_limits):
     minimums = (approach_limits.min_clearance_m, approach_limits.min_joint_margin_rad)
-    if not all(np.isfinite(value) and value > 0 for value in minimums):
-        raise ValueError("carry review needs positive clearance and joint-margin requirements")
+    if not all(np.isfinite(value) and value >= 0 for value in minimums):
+        raise ValueError("carry review margins must be finite and nonnegative")
     plan = plan_transfer_step(request, held=held, tray=tray, limits=limits)
     details = {"carry_stage": plan.stage, "bulb_id": held.bulb_id, "tray_id": tray.tray_id,
                "held_bottom_in_tray_m": plan.held_bottom_in_tray_m,
                "target_in_tray_m": plan.target_in_tray_m}
     if plan.reply is None:
-        return {**details, "accepted_model_path": False, "reasons": ("tray_support_unverified",)}
+        return {**details, "accepted_model_path": False, "reasons": ("tray_release_unverified",)}
     report = sweep.inspect(request, _paths(request, plan.reply))
     if report.geometry is None:
         return {**details, "accepted_model_path": False, "reasons": ("swept_geometry_unverified",),
                 "geometry_reason": report.reason, "samples": report.sample_count}
     reasons = []
-    if report.geometry.min_clearance_m < approach_limits.min_clearance_m:
+    if report.geometry.min_clearance_m <= 0 or report.geometry.min_clearance_m < approach_limits.min_clearance_m:
         reasons.append("swept_clearance_below_limit")
-    if report.geometry.min_joint_margin_rad < approach_limits.min_joint_margin_rad:
+    if (report.geometry.min_joint_margin_rad <= 0
+            or report.geometry.min_joint_margin_rad < approach_limits.min_joint_margin_rad):
         reasons.append("joint_margin_below_limit")
     return {**details, "accepted_model_path": not reasons, "reasons": reasons,
             "metrics": asdict(report.geometry), "samples": report.sample_count}

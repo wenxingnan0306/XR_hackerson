@@ -10,7 +10,7 @@ from math import isfinite
 
 from e27_offline import ReleaseFrame, may_resume, plan_trial_lift, plan_turn, release_evidence
 from e27_thread_evidence import ThreadFrame, TurnAssessment, assess_thread_turn
-from e27_transfer import HeldBulb, TransferLimits, TrayInterior, plan_transfer_step
+from e27_transfer import HeldBulb, TransferLimits, TrayInterior, TrayLanding, low_release_ready, plan_transfer_step
 
 
 class Step(StrEnum):
@@ -111,7 +111,7 @@ NEXT = {
     Step.CLEAR_FINGERS: (Step.RESET_WRIST,),
     Step.RESET_WRIST: (Step.ALIGN,),
     Step.TRIAL_LIFT: (Step.TRANSFER,),
-    Step.TRANSFER: (Step.OPEN_AT_TRAY,),
+    Step.TRANSFER: (Step.OPEN_AT_TRAY, Step.TRANSFER),
     Step.OPEN_AT_TRAY: (Step.VERIFY_PLACEMENT,),
     Step.VERIFY_PLACEMENT: (),
 }
@@ -123,7 +123,7 @@ BEFORE = {
     Step.CLEAR_FINGERS: {Fact.GRIPPER_OPEN, Fact.SUPPORTED_BY_SOCKET, Fact.THREAD_ENGAGED},
     Step.RESET_WRIST: {Fact.GRIPPER_OPEN, Fact.SUPPORTED_BY_SOCKET, Fact.THREAD_ENGAGED, Fact.FINGERS_CLEAR},
     Step.TRANSFER: {Fact.HELD},
-    Step.OPEN_AT_TRAY: {Fact.HELD, Fact.STOPPED, Fact.SUPPORTED_BY_TRAY, Fact.INSIDE_TRAY},
+    Step.OPEN_AT_TRAY: {Fact.HELD, Fact.STOPPED},
     Step.VERIFY_PLACEMENT: {Fact.GRIPPER_OPEN, Fact.SUPPORTED_BY_TRAY},
 }
 AFTER = {
@@ -134,11 +134,14 @@ AFTER = {
     Step.CLEAR_FINGERS: BEFORE[Step.RESET_WRIST],
     Step.RESET_WRIST: BEFORE[Step.RESET_WRIST] | {Fact.WRIST_RESET},
     Step.TRIAL_LIFT: {Fact.HELD},
-    Step.TRANSFER: {Fact.HELD, Fact.SUPPORTED_BY_TRAY, Fact.INSIDE_TRAY},
+    Step.TRANSFER: {Fact.HELD, Fact.STOPPED},
     Step.OPEN_AT_TRAY: {Fact.GRIPPER_OPEN, Fact.SUPPORTED_BY_TRAY, Fact.INSIDE_TRAY},
     Step.VERIFY_PLACEMENT: {Fact.FINGERS_CLEAR, Fact.SUPPORTED_BY_TRAY, Fact.INSIDE_TRAY, Fact.PLACEMENT_STABLE},
 }
-PAUSE_FACTS = BEFORE[Step.RESET_WRIST] | {Fact.STOPPED, Fact.QUEUE_EMPTY}
+PARKED_FOR_INTERFERENCE = {Fact.GRIPPER_OPEN, Fact.FINGERS_CLEAR, Fact.SUPPORTED_BY_SOCKET,
+                           Fact.STOPPED, Fact.QUEUE_EMPTY}
+PAUSE_FACTS = PARKED_FOR_INTERFERENCE | {Fact.THREAD_ENGAGED}
+TRAY_SUPPORT = {Fact.SUPPORTED_BY_TRAY, Fact.INSIDE_TRAY}
 HAZARDS = {Fact.SOCKET_MOVED, Fact.BULB_DAMAGED}
 
 
@@ -158,6 +161,8 @@ class E27Workflow:
         self._regrabbed = False
         self._observed_turn_segments = 0
         self._did_intervene = False
+        self._pause_version = None
+        self._tray_release_capture = None
         self.evidence = set()
 
     @property
@@ -174,6 +179,9 @@ class E27Workflow:
             raise ValueError("the step needs the latest observation and a clear workspace")
         if not BEFORE.get(step, set()) <= self.observation.facts:
             raise ValueError(f"missing physical preconditions for {step.value}")
+        if (step == Step.OPEN_AT_TRAY and not TRAY_SUPPORT <= self.observation.facts
+                and self._tray_release_capture != self.observation.capture_id):
+            raise ValueError("observe tray support or a verified release gap before opening")
         if source not in ("harness", "wallx"):
             raise ValueError("unknown action source")
         if source == "wallx" and step != Step.ALIGN:
@@ -198,8 +206,8 @@ class E27Workflow:
         self.halted |= bool(HAZARDS.intersection(newer.facts))
 
     def refresh(self, newer: Observation):
-        if self.pending is not None or self.paused or self.halted:
-            raise ValueError("resolve the current action or pause before refreshing the plan")
+        if self.pending is not None or self.halted:
+            raise ValueError("resolve the current action or halt before refreshing the plan")
         self._fresh(newer)
         self._accept(newer)
 
@@ -282,6 +290,8 @@ class E27Workflow:
     def finish(
         self, ticket: Ticket, newer: Observation, *, verified_loosening_rad=None,
         probe_frames: tuple[ReleaseFrame, ...] = (), probe_limits: ProbeLimits | None = None,
+        landing: TrayLanding | None = None, landing_tray: TrayInterior | None = None,
+        max_release_gap_m: float | None = None,
     ):
         """Accept measured evidence for one step, or preserve the uncertainty."""
         self._require_ticket(ticket)
@@ -334,6 +344,15 @@ class E27Workflow:
         elif step == Step.GRASP:
             self.evidence.add("grasp_secure")
             self._regrabbed = self._observed_turn_segments > 0
+        elif step == Step.TRANSFER and not TRAY_SUPPORT <= newer.facts:
+            target = newer.target
+            if (landing is None or landing_tray is None or max_release_gap_m is None
+                    or (landing.sequence, landing.capture_id) != (newer.version, newer.capture_id)
+                    or (landing.bulb_id, landing.tray_id) != (target.bulb_id, target.tray_id)):
+                raise ValueError("need tray support or landing measurements for the current capture")
+            if not low_release_ready(landing, landing_tray, max_release_gap_m):
+                return "tray_release_unverified"
+            self._tray_release_capture = newer.capture_id
         elif step == Step.OPEN_AT_TRAY:
             self.evidence.add("in_tray")
         elif step == Step.VERIFY_PLACEMENT:
@@ -356,21 +375,26 @@ class E27Workflow:
         self.halted = True
 
     def pause_for_interference(self):
-        if (self.pending is not None or self.halted or self.paused
-                or self.last_step not in {Step.CLEAR_FINGERS, Step.RESET_WRIST}
-                or not PAUSE_FACTS <= self.observation.facts):
-            raise ValueError("human intervention requires empty clear fingers, rest, and an empty queue")
-        self.paused = True
+        """Prevent scheduling new steps while the current outcome is resolved."""
+        if not self.paused:
+            self._pause_version = self.observation.version
+            self.paused = True
+
+    @property
+    def interference_ready(self):
+        return (self.paused and not self.halted and self.pending is None
+                and self.last_step in {Step.CLEAR_FINGERS, Step.RESET_WRIST}
+                and PARKED_FOR_INTERFERENCE <= self.observation.facts)
 
     def resume(self, newer: Observation, *, interference_ended_at: int, operator_resumed: bool):
-        if not self.paused or self.halted:
-            raise ValueError("the workflow is not available for resumption")
+        if not self.interference_ready:
+            raise ValueError("observe the parked arm and supported bulb before resuming after interference")
         self._fresh(newer)
         if HAZARDS.intersection(newer.facts):
             self._accept(newer)
             raise ValueError("socket movement or bulb damage prevents resuming")
         if not (PAUSE_FACTS | {Fact.RELOCALIZED}) <= newer.facts or not may_resume(
-            paused_at=self.observation.version, interference_ended_at=interference_ended_at,
+            paused_at=self._pause_version, interference_ended_at=interference_ended_at,
             rest_observed_at=newer.version, scene_reestimated_at=newer.version,
             workspace_clear=Fact.WORKSPACE_CLEAR in newer.facts,
             operator_resumed=operator_resumed, movement_pending=Fact.QUEUE_EMPTY not in newer.facts,
@@ -380,6 +404,20 @@ class E27Workflow:
         self.last_step = Step.CLEAR_FINGERS
         self.paused = False
         self._did_intervene = True
+        self.epoch += 1
+
+    def resume_without_interference(self, newer: Observation, *, operator_resumed: bool):
+        """Resume the existing step sequence when the scene was not touched."""
+        if not self.paused or self.pending is not None or self.halted:
+            raise ValueError("resolve the pending action before resuming")
+        self._fresh(newer)
+        if HAZARDS.intersection(newer.facts):
+            self._accept(newer)
+            raise ValueError("socket movement or bulb damage prevents resuming")
+        if operator_resumed is not True or not {Fact.STOPPED, Fact.QUEUE_EMPTY, Fact.WORKSPACE_CLEAR} <= newer.facts:
+            raise ValueError("resume requires operator clearance and a fresh stopped scene")
+        self._accept(newer)
+        self.paused = False
         self.epoch += 1
 
 
