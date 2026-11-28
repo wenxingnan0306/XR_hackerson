@@ -12,6 +12,7 @@ from uni_robot_agent.tools.toolkit import ToolOutput, ToolProvider, ToolSpec, bi
 
 ARM = {"type": "string", "enum": ["left", "right"]}
 INSTRUCTION = schema({"instruction": {"type": "string", "minLength": 1, "maxLength": 1000}}, ("instruction",))
+OBSERVATION_VERSION = {"type": "integer", "minimum": 1}
 TOOLS = (
     ToolSpec("move_relative", "Move one arm by the given displacement in the EX001 observation axes (metres, XYZ front, left, up).",
              schema({"arm": ARM, "delta_m": {"type": "array", "items": {"type": "number"},
@@ -21,10 +22,13 @@ TOOLS = (
     ToolSpec("release", "Open one gripper by one small step.", schema({"arm": ARM}, ("arm",))),
     ToolSpec("vla_act", "Ask WALL-X for one EX001 sync chunk for a short, concrete manipulation instruction.",
              INSTRUCTION),
+    ToolSpec("capture_ex001", "Save the injected EX001 observation locally for replay. Use the observation version "
+             "printed with the camera views. This saves the existing frame without requesting a WALL-X prediction.",
+             schema({"observation_version": OBSERVATION_VERSION}, ("observation_version",)), readonly=True),
     ToolSpec("preview_vla", "Record a WALL-X prediction with zero action frames. Use the version shown with "
              "the injected official EX001 observation, from the same three views used for the instruction.",
              schema({"instruction": {"type": "string", "minLength": 1, "maxLength": 1000},
-                     "observation_version": {"type": "integer", "minimum": 1}},
+                     "observation_version": OBSERVATION_VERSION},
                     ("instruction", "observation_version"))),
     ToolSpec("set_grippers", "Open both G grippers fully or return both openings to zero. Hold both arm poses.",
              schema({"target": {"type": "string", "enum": ["open", "zero"]}}, ("target",))),
@@ -48,7 +52,8 @@ class OfficialTools(ToolProvider):
         specs = [spec for spec in TOOLS if self.names is None or spec.name in self.names]
         return bind_tools(specs, provider_id=self.provider_id, handlers={
             "move_relative": self.move_relative, "grasp": self.grasp, "release": self.release,
-            "vla_act": self.vla_act, "preview_vla": self.preview_vla, "set_grippers": self.set_grippers,
+            "vla_act": self.vla_act, "capture_ex001": self.capture_ex001, "preview_vla": self.preview_vla,
+            "set_grippers": self.set_grippers,
         }, invoke=self.episode.invoke)
 
     def get_declared_tools(self):
@@ -65,6 +70,17 @@ class OfficialTools(ToolProvider):
 
     def vla_act(self, instruction):
         return self._action(kind="vla", instruction=instruction)
+
+    def capture_ex001(self, observation_version):
+        self.episode.require_active()
+        try:
+            result = self.http.post("/capture", json={"observation_version": observation_version}).json()
+        except (httpx.RequestError, ValueError):
+            return ToolOutput(success=False, error="EX001 local capture receipt unavailable")
+        if not isinstance(result, dict) or result.get("status") != "capture_saved":
+            error = result.get("error") if isinstance(result, dict) else None
+            return ToolOutput(success=False, error=error or "EX001 observation could not be saved")
+        return ToolOutput(extra=result)
 
     def preview_vla(self, instruction, observation_version):
         return self._action(kind="preview_vla", instruction=instruction,

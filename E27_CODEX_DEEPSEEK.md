@@ -345,3 +345,10 @@ E27 灯座固定在桌面且不通电。灯泡竖直朝上，取下后暂放杏�
 - `contact_plan` 使用同一帧的 `session_id`、`observation_version`、`socket_id`、`socket_axis`、`flange_to_grasp_m`、`bulb_currently_held`、`exposed_bulb`、`socket_geoms` 和 `contact_pad_geoms`。灯泡包络覆盖螺纹啮合区以外的部分，灯座外壳仍参与扫掠。现场必须按实际灯泡和 G 夹爪测量包络及相对法兰位姿。
 - `phase=turn` 时，`parameters` 填 `turn_rad`、`loosening_direction`、`thread_lead_m` 与 `TurnLimits` 的字段。独立试提用 `phase=trial_lift`，填写 `lift_m`、`max_lift_m`、`max_flange_step_m`。输出分别列出候选绕轴角、轴向位移、关节余量和最小间隙。有 WALL-X 预览时同帧列出模型的预测位移与旋转。也可从已保存的 EX001 同步观测整理一行 `kind=capture`、`index`、`embodiment`、`session_id`、`observation_version`、`state`、`extra_state`，直接跑 Harness 预演。
 - 87 项定向测试通过，新增同帧旋拧与试提、无 WALL-X 预测时仍可预演、灯泡外壳擦碰灯座、旧版本拒绝和离线命令返回值的回归。报告中的 `thread_contact_modeled=false` 表示该报告只验证当前几何模型的轨迹。有无卡牙、夹持滑移、灯座松动或真正脱出，仍需实机反馈。
+
+### 2026-11-28 / Codex / 一键保存可回放的 EX001 观测
+
+- 官方 Agent 和 `PreviewOnly` 会话可用 `capture_ex001(observation_version)`。版本取自当前注入画面旁的 EX001 标签。工具保存这一份已有观测的双臂状态、附加关节反馈和相机原始字节，返回会话号、版本和 `capture_log_index`。采集工具本身只写本地磁盘，官方会话仍沿用既有 client 握手和规划器链路。
+- 记录在对应运行目录的 `captures/calls.jsonl`，每路画面的相对文件路径见清单。传给 `e27_geometry.py` 的 `--index` 使用回执中的 `capture_log_index`，直接支持 `--plan-contact` 和 `--plan-transfer`。同帧另调用 `preview_vla` 时，预测记录仍在 `wallx/calls.jsonl`。两路按会话号和观测版本对齐。
+- EX001 请求把双臂状态、关节和图像绑定在同一包。各相机的采集时差还需用现场时间戳验证。使用现场机前仍需核对 G 夹爪模型、坐标标定和传感器覆盖。
+- 114 项定向测试通过。模拟 EX001 验证原图字节可复查、保存不发起 WALL-X 推理、旧版本提示重选、存储失败后可继续预览，以及选定的规划模型和凭据能传到官方 Agent 的启动配置。

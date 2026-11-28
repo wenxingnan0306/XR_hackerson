@@ -215,7 +215,7 @@ def direct_prediction(command: dict, request: dict, *, horizon: int, gripper_max
     return {"embodiment": request["embodiment"], "actions": targets}
 
 
-def control_server(control: OfficialControl, port: int):
+def control_server(control: OfficialControl, port: int, *, capture_log=None):
     """Serve URA's command channel inside the relay container only."""
     class Handler(BaseHTTPRequestHandler):
         def reply(self, status, payload):
@@ -237,7 +237,7 @@ def control_server(control: OfficialControl, port: int):
                 control.stop()
                 self.reply(200, control.status())
                 return
-            if self.path != "/action":
+            if self.path != "/action" and (self.path != "/capture" or capture_log is None):
                 self.reply(404, {"error": "unknown route"})
                 return
             try:
@@ -247,11 +247,33 @@ def control_server(control: OfficialControl, port: int):
                 command = json.loads(self.rfile.read(size))
                 if not isinstance(command, dict):
                     raise ValueError("Command must be an object")
+                if self.path == "/capture":
+                    self.save_capture(command.get("observation_version"))
+                    return
                 result = control.submit(command)
             except (TypeError, ValueError) as error:
                 self.reply(400, {"status": "not_started", "error": str(error)})
                 return
             self.reply(200, result)
+
+        def save_capture(self, version):
+            if type(version) is not int or version < 1:
+                raise ValueError("capture needs the current EX001 observation version")
+            observation, latest_version, _ = control.latest()
+            if observation is None or version != latest_version:
+                self.reply(409, {"status": "not_saved", "error": "EX001 observation is missing or has changed"})
+                return
+            try:
+                index = capture_log.record_capture(observation, session_id=control.session_id,
+                                                   observation_version=version)
+            except (OSError, ValueError):
+                self.reply(500, {"status": "not_saved", "error": "EX001 capture could not be stored locally"})
+                return
+            if index is None:
+                self.reply(500, {"status": "not_saved", "error": "EX001 capture log is unavailable"})
+                return
+            self.reply(200, {"status": "capture_saved", "session_id": control.session_id,
+                             "observation_version": version, "capture_log_index": index, "client_action_frames": 0})
 
         def log_message(self, *_):
             pass

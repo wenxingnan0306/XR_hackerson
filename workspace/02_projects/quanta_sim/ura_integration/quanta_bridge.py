@@ -78,6 +78,7 @@ and release for small gripper changes. Use vla_act for a single language-guided
 manipulation that needs visual grounding. Use one action at a time and verify
 it with a fresh observation. A controller receipt is not task success.
 For a threaded-bulb task, first read quanta_real/e27-threaded-release/SKILL.md.
+Use capture_ex001 to save the injected observation when you need a local replay.
 Use preview_vla with the version of the injected EX001 observation to record a
 proposed WALL-X block without executing it.
 Check the available capabilities before issuing any contact motion for that task.
@@ -87,9 +88,10 @@ When the task is done or cannot continue, call finish with an honest status.
 Only use the provided robot and skill tools.
 """
 
-SYSTEM_OFFICIAL_PREVIEW = """This EX001 session is prediction-only. Use the
-version printed with the injected EX001 camera observation for each preview_vla
-request. Compare proposed short task instructions from the same observation.
+SYSTEM_OFFICIAL_PREVIEW = """This EX001 session supports local observation
+recording and WALL-X prediction. Use the version printed with the injected EX001
+camera observation for capture_ex001 or preview_vla. Call preview_vla when the
+task calls for a model comparison.
 Report which inputs and predictions were recorded. Finish with an observation
 or review result. The session cannot run physical robot actions.
 """
@@ -124,15 +126,18 @@ def _spec(name: str, system: str):
     if name == "quanta_real":
         from official_tools import TOOLS, OfficialTools
 
+        preview_tools = ("capture_ex001", "preview_vla")
+        official_policies = {
+            item.name: ToolExecutionPolicy(resource_key="episode", return_mode="immediate",
+                                           concurrency="exclusive", mutates_world=item.name not in preview_tools)
+            for item in TOOLS
+        }
         official_motion = ToolModule("official_ex001", lambda session: session.own(OfficialTools(session.episode)),
-            {item.name: ToolExecutionPolicy(resource_key="episode", return_mode="immediate",
-                                           concurrency="exclusive", mutates_world=item.name != "preview_vla")
-             for item in TOOLS})
+                                     official_policies)
         profiles["official"] = (SKILLS_MODULE, SCENE_MODULE, official_motion, EPISODE_MODULE)
         preview_module = ToolModule("official_ex001", lambda session: session.own(
-            OfficialTools(session.episode, names=("preview_vla",))),
-            {"preview_vla": ToolExecutionPolicy(resource_key="episode", return_mode="immediate",
-                                                 concurrency="exclusive", mutates_world=False)})
+            OfficialTools(session.episode, names=preview_tools)),
+            {tool: official_policies[tool] for tool in preview_tools})
         profiles["official_preview"] = (SKILLS_MODULE, SCENE_MODULE, preview_module, EPISODE_MODULE)
         gripper_tools = ("vla_act", "set_grippers")
         gripper_module = ToolModule("official_ex001", lambda session: session.own(

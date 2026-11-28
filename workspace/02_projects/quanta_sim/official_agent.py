@@ -12,7 +12,7 @@ from pathlib import Path
 from threading import Event, Thread
 from types import SimpleNamespace
 
-from harness_bridge import API_URL, ClampLimits, make_server
+from harness_bridge import API_URL, ClampLimits, WallxLog, make_server
 from official_control import OfficialControl, control_server
 from official_observer import observation_environment
 from official_state import measured_state
@@ -124,7 +124,7 @@ def run(args, credentials):
     stop_live = Event()
     Thread(target=publish_live, args=(control, args.control_directory, stop_live),
            name="live-frames", daemon=True).start()
-    with control_server(control, 0) as command_http:
+    with control_server(control, 0, capture_log=WallxLog(args.control_directory / "captures")) as command_http:
         background(command_http)
         os.environ["QUANTA_OFFICIAL_CONTROL_URL"] = f"http://127.0.0.1:{command_http.server_port}"
         relay, _ = make_server(host="0.0.0.0", port=args.port, mode="passthrough",
@@ -157,14 +157,14 @@ def run(args, credentials):
                 config = SessionConfig(integration="quanta_real", env_url=env_url,
                     instruction=task, tool_profile=profile, no_sam3=True, skill_writing=args.skill_writing,
                     episode_timeout_s=480, tool_return_mode="immediate", output_dir=args.output,
-                    agent=AgentConfig(model=args.model, api_key=deepseek_key,
+                    agent=AgentConfig(model=model, api_key=planner_key,
                         provider_url=planner.url + "/v1", provider_profile="passthrough.responses",
                         context_policy=args.context_policy,
                         reasoning_effort=args.reasoning_effort, max_turns=args.max_turns,
                         model_parallel_tool_calls=False,
                         provider_timeout_s=45, provider_retries=0))
                 with Session(config) as session:
-                    monitor = LiveMonitor(SimpleNamespace(integration="quanta_real", model=args.model,
+                    monitor = LiveMonitor(SimpleNamespace(integration="quanta_real", model=model,
                         task=task, episode_timeout_s=480, monitor_host="0.0.0.0",
                         monitor_port=args.monitor_port), session.session_dir)
                     monitor.start()

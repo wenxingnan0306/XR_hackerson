@@ -149,12 +149,13 @@ class WallxLog:
         self.root = root
         self.index = 0
         self.lock = Lock()
-        if root is not None:
-            root.mkdir(parents=True, exist_ok=True)
+        if root is not None and root.is_dir():
             log = root / "calls.jsonl"
             if log.exists():
                 with log.open(encoding="utf-8") as handle:
                     self.index = sum(1 for line in handle if line.strip())
+            self.index = max(self.index, max((int(path.name) for path in root.iterdir()
+                                              if path.is_dir() and path.name.isdecimal()), default=0))
 
     @staticmethod
     def _raw(value):
@@ -194,6 +195,12 @@ class WallxLog:
                 summary["gripper_last"][arm] = float(gripper[-1])
         return summary
 
+    def record_capture(self, observation, *, session_id, observation_version):
+        context = {"session_id": session_id, "observation_version": observation_version}
+        payload = {"embodiment": "quanta_x1_pro/gripper-g", "normalization": "provided",
+                   "observation": observation}
+        return self.record(payload, None, kind="capture", elapsed_s=None, preview_context=context)
+
     def record(self, payload, reply, *, kind, elapsed_s, preview_context=None):
         if self.root is None:
             return
@@ -208,8 +215,10 @@ class WallxLog:
         directory = self.root / f"{index:05d}"
         if store:
             directory.mkdir(parents=True, exist_ok=True)
+        else:
+            self.root.mkdir(parents=True, exist_ok=True)
         images, depth = {}, False
-        for name, value in raw_images.items():
+        for image_index, (name, value) in enumerate(raw_images.items(), 1):
             raw = self._raw(value)
             if raw is None:
                 images[name] = {"bytes": None}
@@ -219,9 +228,10 @@ class WallxLog:
             if "depth" in name.lower():
                 depth = True
             if store:
-                path = directory / f"{name}.jpg"
+                filename = f"camera-{image_index:02d}.jpg" if kind == "capture" else f"{name}.jpg"
+                path = directory / filename
                 path.write_bytes(raw)
-                entry["file"] = f"{index:05d}/{name}.jpg"
+                entry["file"] = f"{index:05d}/{filename}"
             images[name] = entry
         keys = set(state) | set(extra)
         if any("depth" in str(key).lower() for key in keys):
@@ -235,18 +245,19 @@ class WallxLog:
             "normalization": payload.get("normalization"),
             "return_body": payload.get("return_body"),
             "images": images,
-            "depth_sent": depth,
+            ("depth_present" if kind == "capture" else "depth_sent"): depth,
             "state": state,
             "state_keys": sorted(state),
             "extra_state": extra,
             "extra_state_keys": sorted(extra),
-            "latency_ms": round(elapsed_s * 1000, 1),
-            "reply": self._reply_summary(reply),
+            "latency_ms": round(elapsed_s * 1000, 1) if elapsed_s is not None else None,
+            "reply": self._reply_summary(reply) if kind != "capture" else None,
         }
         if preview_context is not None:
             record["session_id"] = preview_context["session_id"]
             record["observation_version"] = preview_context["observation_version"]
-            record["model_metadata"] = preview_context["model_metadata"]
+            if "model_metadata" in preview_context:
+                record["model_metadata"] = preview_context["model_metadata"]
         if store and isinstance(reply, dict) and isinstance(reply.get("actions"), dict):
             candidates = {
                 arm: {key: block[key] for key in ("position", "rotation_rpy", "gripper") if key in block}

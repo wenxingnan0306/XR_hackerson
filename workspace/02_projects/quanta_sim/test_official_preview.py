@@ -1,15 +1,19 @@
 import json
+import os
 import time
 import unittest
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import nullcontext
+from contextlib import ExitStack, nullcontext
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import MagicMock, Mock, patch
 
 import harness_bridge as bridge
-from official_control import OfficialControl, direct_prediction
+from e27_vla_review import logged_observation
+from official_control import OfficialControl, control_server, direct_prediction
+from ura_integration.official_tools import OfficialTools
 
 
 BODY = "quanta_x1_pro/gripper-g"
@@ -168,6 +172,103 @@ class OfficialPreviewTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "direct EX001"):
             direct_prediction({"kind": "preview_vla", "instruction": "x", "observation_version": 1},
                               REQUEST, horizon=32, gripper_max=1.526)
+
+    def test_capture_tool_keeps_exact_ex001_frame_and_can_be_replayed_without_vla(self):
+        control = OfficialControl(idle_timeout=5, action_timeout=2, preview_only=True)
+        images = {name: b"\xff\xd8" + name.encode() for name in ("front", "left_wrist", "right_wrist")}
+        joints = {"follow1_joints": [0.1] * 6, "follow2_joints": [0.2] * 6}
+        observation = dict(REQUEST["observation"], images=images, extra_state=joints)
+        api = ReplaySocket([HANDSHAKE, prediction()])
+        robot = ReplaySocket([dict(REQUEST, observation=observation)])
+        with TemporaryDirectory() as directory, ThreadPoolExecutor(max_workers=2) as executor:
+            root = Path(directory) / "captures"
+            captures = bridge.WallxLog(root)
+            with control_server(control, 0, capture_log=captures) as server:
+                serving = executor.submit(server.serve_forever, 0.01)
+                try:
+                    future, state = self.start(control, api, robot, None, executor)
+                    env = {"QUANTA_OFFICIAL_CONTROL_URL": f"http://127.0.0.1:{server.server_port}"}
+                    episode = SimpleNamespace(require_active=lambda: None,
+                                              invoke=lambda handler, **kwargs: handler(**kwargs))
+                    with patch.dict(os.environ, env):
+                        tools = OfficialTools(episode, names=("capture_ex001", "preview_vla"))
+                    try:
+                        capture, preview = tools.get_tools()
+                        self.assertEqual((capture.name, preview.name), ("capture_ex001", "preview_vla"))
+                        self.assertTrue(capture.readonly)
+                        stale = capture.handler(observation_version=2)
+                        self.assertFalse(stale.success)
+                        self.assertIn("changed", stale.error)
+                        receipt = capture.handler(observation_version=1)
+                        self.assertTrue(receipt.success, receipt.error)
+                        self.assertEqual(receipt.extra["capture_log_index"], 1)
+                        self.assertEqual(receipt.extra["client_action_frames"], 0)
+                        self.assertEqual(api.sent, [])
+                        with patch.object(captures, "record_capture", side_effect=OSError("disk full")):
+                            failed = capture.handler(observation_version=1)
+                            self.assertFalse(failed.success)
+                            self.assertIn("stored locally", failed.error)
+                        self.assertTrue(preview.handler(instruction="approach", observation_version=1).success)
+                    finally:
+                        tools.http.close()
+                finally:
+                    control.stop()
+                    server.shutdown()
+                serving.result(timeout=2)
+                future.result(timeout=2)
+            record = json.loads((root / "calls.jsonl").read_text(encoding="utf-8"))
+            self.assertEqual(record["kind"], "capture")
+            self.assertEqual(record["session_id"], control.session_id)
+            self.assertEqual(record["observation_version"], 1)
+            self.assertIsNone(record["reply"])
+            self.assertNotIn("candidate_actions", record)
+            replay = logged_observation(record, session_id=control.session_id, observation_version=1)
+            self.assertEqual(replay["observation"]["state"], observation["state"])
+            self.assertEqual(replay["observation"]["extra_state"], joints)
+            self.assertEqual(set(record["images"]), set(images))
+            for name, expected in images.items():
+                self.assertEqual((root / record["images"][name]["file"]).read_bytes(), expected)
+        self.assertEqual(len(api.sent), 1)
+        self.assertEqual(robot.sent, [HANDSHAKE])
+        self.assertEqual(state["chunks"], 0)
+
+    def test_official_startup_passes_planner_settings_and_installs_capture_log(self):
+        import official_agent
+
+        control = OfficialControl()
+        control.observation_ready = True
+        session = Mock(session_dir="mock-session", result=SimpleNamespace(error=None))
+        command_server = Mock(server_port=9330)
+        with TemporaryDirectory() as directory, ExitStack() as stack:
+            root = Path(directory)
+            args = SimpleNamespace(environment=None, provider="deepseek", model="default-model", gripper_cycle=False,
+                                   preview_only=True, control_directory=root, port=8001, client_path="/mock",
+                                   client_timeout=1, mode="test", planner_base_url="http://mock/v1",
+                                   skill_writing=False, output=root, context_policy="observation_window",
+                                   reasoning_effort="low", max_turns=3, monitor_port=8776)
+            settings = {
+                "OfficialControl": Mock(return_value=control),
+                "control_server": Mock(return_value=nullcontext(command_server)),
+                "make_server": Mock(return_value=(MagicMock(), {})),
+                "observation_environment": Mock(return_value=nullcontext("http://localhost:9331")),
+                "make_planner_app": Mock(),
+                "HttpServer": Mock(return_value=Mock(url="http://localhost:9332")),
+                "Session": Mock(return_value=nullcontext(session)),
+                "LiveMonitor": Mock(),
+                "Thread": Mock(),
+                "background": Mock(),
+            }
+            stack.enter_context(patch.multiple(official_agent, **settings))
+            stack.enter_context(patch.dict(os.environ))
+            stack.enter_context(patch.object(official_agent.time, "sleep"))
+            official_agent.run(args, {"instruction": "save a local observation", "wallx": "test-wallx",
+                                      "planner": "test-planner", "model": "chosen-model"})
+            config = settings["Session"].call_args.args[0]
+            self.assertEqual(config.tool_profile, "official_preview")
+            self.assertEqual(config.agent.model, "chosen-model")
+            self.assertEqual(config.agent.api_key, "test-planner")
+            self.assertEqual(settings["control_server"].call_args.kwargs["capture_log"].root, root / "captures")
+            session.run_agent.assert_called_once()
 
 
 if __name__ == "__main__":
