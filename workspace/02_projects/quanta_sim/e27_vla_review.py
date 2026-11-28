@@ -140,16 +140,23 @@ def review_wallx_pregrasp(
     return ApproachReview(tuple(reasons), metrics)
 
 
-def logged_preview_inputs(record, *, session_id, observation_version):
-    """Recover the exact request state and action block stored for a preview."""
-    if (record.get("kind") != "preview" or not session_id or record.get("session_id") != session_id
+def logged_observation(record, *, session_id, observation_version):
+    """Recover the request state from a preview or independently saved capture."""
+    if (record.get("kind") not in {"preview", "capture"} or not session_id or record.get("session_id") != session_id
             or type(observation_version) is not int
             or observation_version < 1 or record.get("observation_version") != observation_version):
-        raise ValueError("need a logged preview bound to the specified EX001 observation")
-    request = {"embodiment": record.get("embodiment"), "observation": {
+        raise ValueError("need a capture bound to the specified EX001 observation")
+    return {"embodiment": record.get("embodiment"), "observation": {
         "state": record["state"], "extra_state": record.get("extra_state") or {},
         "session_id": session_id, "state_version": observation_version,
     }}
+
+
+def logged_preview_inputs(record, *, session_id, observation_version):
+    """Recover the exact request state and action block stored for a preview."""
+    if record.get("kind") != "preview":
+        raise ValueError("need a logged preview bound to the specified EX001 observation")
+    request = logged_observation(record, session_id=session_id, observation_version=observation_version)
     reply = {"embodiment": record.get("embodiment"), "actions": record.get("candidate_actions")}
     return request, reply
 

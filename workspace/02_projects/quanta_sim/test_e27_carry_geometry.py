@@ -1,17 +1,49 @@
 import json
 import unittest
+from contextlib import redirect_stdout
 from dataclasses import asdict
+from io import StringIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 import mujoco
+from scipy.spatial.transform import Rotation
 
-from e27_geometry import HeldContacts, review_setup
-from e27_offline import ReleaseFrame
+from e27_geometry import ArmBinding, HeldContacts, main, review_setup
+from e27_offline import EMBODIMENT, ReleaseFrame, SocketAxis, TurnLimits
 from e27_transfer import HeldBulb, TransferLimits, TrayInterior
 from e27_urdf import HELD_BULB_GEOM, attach_held_bulb
 from e27_vla_review import ApproachLimits
 from test_e27_geometry import ARMS, LIMITS, checker, model, model_xml, preview_record, recorded_path
+
+
+def contact_model_xml(socket_z):
+    return f"""
+      <mujoco>
+        <compiler angle="radian"/>
+        <worldbody>
+          <geom name="socket_shell" type="sphere" pos="0 .5 {socket_z}" size=".027"/>
+          <body name="left_arm" pos="0 -.5 .7">
+            <joint name="left_joint" axis="0 0 1" range="-1 1"/>
+            <geom name="left_pad" type="sphere" pos=".35 0 0" size=".035"/>
+            <site name="left_flange" pos=".3 0 0"/>
+          </body>
+          <body name="right_arm" pos="0 .5 .7">
+            <inertial pos="0 0 0" mass="1" diaginertia=".01 .01 .01"/>
+            <joint name="right_joint" axis="0 0 1" range="-1 1"/>
+            <body name="forearm">
+              <inertial pos="0 0 0" mass="1" diaginertia=".01 .01 .01"/>
+              <joint name="right_pitch" axis="0 1 0" range="-1 1"/>
+              <body name="wrist" pos=".3 0 0">
+                <joint name="right_wrist" axis="0 1 0" range="-1 1"/>
+                <geom name="right_pad" type="sphere" pos=".04 0 0" size=".025"/>
+                <site name="right_flange"/>
+              </body>
+            </body>
+          </body>
+        </worldbody>
+      </mujoco>
+    """
 
 
 class CarryGeometryTests(unittest.TestCase):
@@ -81,6 +113,90 @@ class CarryGeometryTests(unittest.TestCase):
             (root / "site.json").write_text(json.dumps(setup), encoding="utf-8")
             with self.assertRaisesRegex(ValueError, "physically detached"):
                 review_setup(root / "site.json", root / "calls.jsonl", 3, plan_transfer=True)
+
+    def test_contact_review_checks_turn_and_probe_against_socket_on_the_same_saved_capture(self):
+        bindings = {**ARMS, "right_ee": ArmBinding(
+            ("right_joint", "right_pitch", "right_wrist"), "right_flange", "follow2_joints",
+            (1, 1, 1), (0, 0, 0), ((-0.75, 0.75), (-0.8, 0.8), (-0.8, 0.8)),
+        )}
+        m = mujoco.MjModel.from_xml_string(contact_model_xml(0.671))
+        data = mujoco.MjData(m)
+        mujoco.mj_kinematics(m, data)
+        reference = {"session_id": "field-mock", "observation_version": 9}
+        state = {}
+        for arm, binding in bindings.items():
+            site = m.site(binding.flange_site).id
+            state[arm] = {
+                "position": data.site_xpos[site].tolist(),
+                "rotation_rpy": Rotation.from_matrix(data.site_xmat[site].reshape(3, 3)).as_euler("xyz").tolist(),
+                "gripper": 0.6,
+            }
+        record = {"kind": "preview", **reference, "index": 4, "embodiment": EMBODIMENT, "state": state,
+                  "extra_state": {"follow1_joints": [0], "follow2_joints": [0, 0, 0]},
+                  "candidate_actions": {
+                      arm: {key: [value] * 32 for key, value in pose.items()} for arm, pose in state.items()
+                  }}
+        measured_turn = {
+            "turn_rad": 0.4, "loosening_direction": 1, "thread_lead_m": 0.0036,
+            "limits": asdict(TurnLimits(0.6, 0.002, 0.001, 0.02)),
+        }
+        contact_plan = {
+            **reference, "phase": "turn", "socket_id": "moved-socket", "socket_geoms": ["socket_shell"],
+            "contact_pad_geoms": ["right_pad"], "bulb_currently_held": True,
+            "socket_axis": asdict(SocketAxis((0, 0.5, 0.698), (0, 0, 1), 0.013, 0.0002, 0.0003)),
+            "flange_to_grasp_m": [-0.3, 0, 0.04], "parameters": measured_turn,
+            "exposed_bulb": asdict(HeldBulb("installed", "right", (-0.3, 0, 0.04), (1, 0, 0, 0), (0.02, 0.02, 0.019))),
+        }
+        setup = {
+            **reference, "model_xml": "fixture.xml", "arms": {arm: asdict(item) for arm, item in bindings.items()},
+            "fixed_joint_positions": {}, "measured_grippers": {arm: 0.6 for arm in bindings},
+            "obstacles": ["socket_shell"], "sweep_limits": asdict(LIMITS),
+            "approach_limits": {"min_clearance_m": 0, "min_joint_margin_rad": 0},
+            "contact_plan": contact_plan,
+        }
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            scene, calls, geometry = root / "site.json", root / "calls.jsonl", root / "fixture.xml"
+            scene.write_text(json.dumps(setup), encoding="utf-8")
+            calls.write_text(json.dumps(record) + "\n", encoding="utf-8")
+            geometry.write_text(contact_model_xml(0.671), encoding="utf-8")
+
+            result = review_setup(scene, calls, 4, plan_contact=True)
+            self.assertTrue(result["accepted_model_path"], result)
+            self.assertFalse(result["thread_contact_modeled"])
+            self.assertAlmostEqual(result["candidate_motion"]["net_axis_rotation_rad"], 0.4)
+            self.assertGreater(result["candidate_motion"]["grasp_axial_displacement_m"], 0)
+            self.assertAlmostEqual(result["wallx_motion"]["net_axis_rotation_rad"], 0)
+
+            record["kind"] = "capture"
+            record.pop("candidate_actions")
+            calls.write_text(json.dumps(record) + "\n", encoding="utf-8")
+            independent = review_setup(scene, calls, 4, plan_contact=True)
+            self.assertTrue(independent["accepted_model_path"], independent)
+            self.assertEqual(independent["candidate_motion"], result["candidate_motion"])
+            self.assertEqual(independent["wallx_motion"], {"status": "unavailable"})
+
+            contact_plan.update(phase="trial_lift",
+                                parameters={"lift_m": 0.001, "max_lift_m": 0.002, "max_flange_step_m": 0.001})
+            scene.write_text(json.dumps(setup), encoding="utf-8")
+            result = review_setup(scene, calls, 4, plan_contact=True)
+            self.assertTrue(result["accepted_model_path"], result)
+            self.assertAlmostEqual(result["candidate_motion"]["net_axis_rotation_rad"], 0)
+            self.assertAlmostEqual(result["candidate_motion"]["grasp_axial_displacement_m"], 0.001)
+
+            geometry.write_text(contact_model_xml(0.718), encoding="utf-8")
+            result = review_setup(scene, calls, 4, plan_contact=True)
+            self.assertFalse(result["accepted_model_path"])
+            self.assertIn("swept_clearance_below_limit", result["reasons"])
+            stdout = StringIO()
+            with redirect_stdout(stdout):
+                self.assertEqual(main([str(scene), str(calls), "--index", "4", "--plan-contact"]), 1)
+            self.assertEqual(json.loads(stdout.getvalue())["reasons"], ["swept_clearance_below_limit"])
+
+            contact_plan["observation_version"] = 8
+            scene.write_text(json.dumps(setup), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "from this EX001 capture"):
+                review_setup(scene, calls, 4, plan_contact=True)
 
 
 if __name__ == "__main__":

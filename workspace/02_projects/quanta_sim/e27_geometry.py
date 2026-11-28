@@ -18,10 +18,12 @@ from scipy.optimize import least_squares
 from scipy.spatial.transform import Rotation
 
 from e27_grasp import ContactBand, JawCalibration, generate_pregrasps, rank_pregrasps
-from e27_offline import ARMS, ReleaseFrame, SocketAxis, release_evidence
+from e27_offline import (ARMS, ReleaseFrame, SocketAxis, TurnLimits, inspect_wallx_turn, plan_trial_lift,
+                         plan_turn, release_evidence)
 from e27_transfer import HeldBulb, TransferLimits, TrayInterior, plan_transfer_step
 from e27_urdf import HELD_BULB_GEOM, attach_held_bulb, compile_urdf_scene
-from e27_vla_review import ApproachLimits, SweptGeometry, _paths, logged_preview_inputs, review_wallx_pregrasp
+from e27_vla_review import (ApproachLimits, SweptGeometry, _paths, logged_observation, logged_preview_inputs,
+                            review_wallx_pregrasp)
 from e27_workflow import select_target
 
 
@@ -380,38 +382,88 @@ def _carry_scene(setup):
     return held, tray, TransferLimits(**scene["limits"]), contacts
 
 
-def _review_transfer(request, held, tray, limits, *, sweep, approach_limits):
-    minimums = (approach_limits.min_clearance_m, approach_limits.min_joint_margin_rad)
+def _review_path(request, reply, *, sweep, min_clearance_m, min_joint_margin_rad):
+    minimums = (min_clearance_m, min_joint_margin_rad)
     if not all(np.isfinite(value) and value >= 0 for value in minimums):
-        raise ValueError("carry review margins must be finite and nonnegative")
+        raise ValueError("sweep review margins must be finite and nonnegative")
+    report = sweep.inspect(request, _paths(request, reply))
+    if report.geometry is None:
+        return {"accepted_model_path": False, "reasons": ("swept_geometry_unverified",),
+                "geometry_reason": report.reason, "samples": report.sample_count}
+    reasons = []
+    if report.geometry.min_clearance_m <= 0 or report.geometry.min_clearance_m < min_clearance_m:
+        reasons.append("swept_clearance_below_limit")
+    if report.geometry.min_joint_margin_rad <= 0 or report.geometry.min_joint_margin_rad < min_joint_margin_rad:
+        reasons.append("joint_margin_below_limit")
+    return {"accepted_model_path": not reasons, "reasons": reasons,
+            "metrics": asdict(report.geometry), "samples": report.sample_count}
+
+
+def _review_transfer(request, held, tray, limits, *, sweep, margins):
     plan = plan_transfer_step(request, held=held, tray=tray, limits=limits)
     details = {"carry_stage": plan.stage, "bulb_id": held.bulb_id, "tray_id": tray.tray_id,
                "held_bottom_in_tray_m": plan.held_bottom_in_tray_m,
                "target_in_tray_m": plan.target_in_tray_m}
     if plan.reply is None:
         return {**details, "accepted_model_path": False, "reasons": ("tray_release_unverified",)}
-    report = sweep.inspect(request, _paths(request, plan.reply))
-    if report.geometry is None:
-        return {**details, "accepted_model_path": False, "reasons": ("swept_geometry_unverified",),
-                "geometry_reason": report.reason, "samples": report.sample_count}
-    reasons = []
-    if report.geometry.min_clearance_m <= 0 or report.geometry.min_clearance_m < approach_limits.min_clearance_m:
-        reasons.append("swept_clearance_below_limit")
-    if (report.geometry.min_joint_margin_rad <= 0
-            or report.geometry.min_joint_margin_rad < approach_limits.min_joint_margin_rad):
-        reasons.append("joint_margin_below_limit")
-    return {**details, "accepted_model_path": not reasons, "reasons": reasons,
-            "metrics": asdict(report.geometry), "samples": report.sample_count}
+    return {**details, **_review_path(request, plan.reply, sweep=sweep, **margins)}
 
 
-def review_setup(setup_path: Path, log_path: Path, index: int, *, search_grasps=False, plan_transfer=False):
+def _contact_scene(setup):
+    scene = setup["contact_plan"]
+    if ((scene["session_id"], scene["observation_version"]) != (setup["session_id"], setup["observation_version"])
+            or scene["bulb_currently_held"] is not True):
+        raise ValueError("contact review needs the held bulb and axis from this EX001 capture")
+    held = HeldBulb(**scene["exposed_bulb"])
+    socket_geoms = set(scene["socket_geoms"])
+    if not scene["socket_id"] or not held.bulb_id or held.arm not in ARMS:
+        raise ValueError("contact review needs the locked bulb, socket and active arm")
+    if not socket_geoms or not socket_geoms <= set(setup["obstacles"]):
+        raise ValueError("include the socket's external geometry in the contact sweep")
+    return held, HeldContacts(held.arm, tuple(scene["contact_pad_geoms"]))
+
+
+def _review_contact(scene, request, reply, held, *, sweep, margins):
+    axis = SocketAxis(**scene["socket_axis"])
+    parameters = dict(scene["parameters"])
+    offset = scene["flange_to_grasp_m"]
+    phase = scene["phase"]
+    if phase == "turn":
+        limits = TurnLimits(**parameters.pop("limits"))
+        candidate = plan_turn(request, arm=held.arm, flange_to_grasp_m=offset, axis_point_m=axis.point_m,
+                              axis_out=axis.outward, limits=limits, **parameters)
+    elif phase == "trial_lift":
+        candidate = plan_trial_lift(request, arm=held.arm, axis_out=axis.outward, **parameters)
+    else:
+        raise ValueError("contact phase must be turn or trial_lift")
+    diagnostics = {"arm": held.arm, "axis_out": axis.outward, "flange_to_grasp_m": offset}
+    wallx = {"status": "unavailable"}
+    if reply is not None and reply["actions"] is not None:
+        try:
+            wallx = {"status": "measured_prediction", **inspect_wallx_turn(request, reply, **diagnostics)}
+        except (ValueError, TypeError, KeyError) as error:
+            wallx = {"status": "invalid_prediction", "reason": str(error)}
+    return {
+        "contact_phase": phase, "arm": held.arm, "bulb_id": held.bulb_id, "socket_id": scene["socket_id"],
+        "collision_scope": "robot_and_exposed_bulb", "thread_contact_modeled": False,
+        "candidate_motion": inspect_wallx_turn(request, candidate, **diagnostics),
+        "wallx_motion": wallx, **_review_path(request, candidate, sweep=sweep, **margins),
+    }
+
+
+def review_setup(
+    setup_path: Path, log_path: Path, index: int, *, search_grasps=False, plan_transfer=False, plan_contact=False,
+):
     setup = json.loads(setup_path.read_text(encoding="utf-8"))
-    if search_grasps and plan_transfer:
-        raise ValueError("choose pre-grasp search or transfer review")
+    if sum((search_grasps, plan_transfer, plan_contact)) > 1:
+        raise ValueError("choose one geometry review mode")
     arms = {name: ArmBinding(**binding) for name, binding in setup["arms"].items()}
     held = tray = transfer_limits = held_contacts = held_flange = None
     if plan_transfer:
         held, tray, transfer_limits, held_contacts = _carry_scene(setup)
+    elif plan_contact:
+        held, held_contacts = _contact_scene(setup)
+    if held is not None:
         held_flange = arms[ARMS[held.arm]].flange_site
     if ("model_xml" in setup) == ("robot_urdf" in setup):
         raise ValueError("choose a prepared model_xml or an explicitly calibrated robot_urdf scene")
@@ -457,15 +509,23 @@ def review_setup(setup_path: Path, log_path: Path, index: int, *, search_grasps=
         checked = sweep.inspect(request, paths)
         return checked.geometry
 
-    request, reply = logged_preview_inputs(
-        selected[0], session_id=setup["session_id"], observation_version=setup["observation_version"],
-    )
-    limits = ApproachLimits(**setup["approach_limits"])
-    if search_grasps:
-        details = _search_grasps(setup, request, reply, limits=limits, swept_check=sweep)
-    elif plan_transfer:
-        details = _review_transfer(request, held, tray, transfer_limits, sweep=sweep, approach_limits=limits)
+    record = selected[0]
+    reference = {"session_id": setup["session_id"], "observation_version": setup["observation_version"]}
+    if (plan_transfer or plan_contact) and record.get("kind") == "capture":
+        request, reply = logged_observation(record, **reference), None
     else:
+        request, reply = logged_preview_inputs(record, **reference)
+    if plan_transfer or plan_contact:
+        margins = {name: setup["approach_limits"][name] for name in ("min_clearance_m", "min_joint_margin_rad")}
+        if plan_contact:
+            details = _review_contact(setup["contact_plan"], request, reply, held, sweep=sweep, margins=margins)
+        else:
+            details = _review_transfer(request, held, tray, transfer_limits, sweep=sweep, margins=margins)
+    elif search_grasps:
+        limits = ApproachLimits(**setup["approach_limits"])
+        details = _search_grasps(setup, request, reply, limits=limits, swept_check=sweep)
+    else:
+        limits = ApproachLimits(**setup["approach_limits"])
         review = review_wallx_pregrasp(
             request, reply, arm=setup["arm"], flange_goal_m=setup["flange_goal_m"],
             flange_goal_rpy=setup["flange_goal_rpy"], limits=limits, swept_check=collect,
@@ -483,18 +543,20 @@ def review_setup(setup_path: Path, log_path: Path, index: int, *, search_grasps=
     }
 
 
-def main():
-    parser = argparse.ArgumentParser(description="Review a saved EX001 preview against a fixed calibrated model.")
+def main(argv=None):
+    parser = argparse.ArgumentParser(description="Review an EX001 path against a fixed calibrated model.")
     parser.add_argument("setup", type=Path, help="JSON describing the calibrated scene and captured state")
-    parser.add_argument("calls", type=Path, help="recorded WALL-X calls.jsonl")
+    parser.add_argument("calls", type=Path, help="recorded EX001 preview or capture JSONL")
     parser.add_argument("--index", type=int, required=True, help="candidate's receipt/log index")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--search-grasps", action="store_true", help="rank top and side poses for the recorded scene")
     mode.add_argument("--plan-transfer", action="store_true", help="review a carry segment with the held bulb")
-    args = parser.parse_args()
+    mode.add_argument("--plan-contact", action="store_true", help="review one bounded turn or axial probe")
+    args = parser.parse_args(argv)
     try:
         result = review_setup(args.setup, args.calls, args.index,
-                              search_grasps=args.search_grasps, plan_transfer=args.plan_transfer)
+                              search_grasps=args.search_grasps, plan_transfer=args.plan_transfer,
+                              plan_contact=args.plan_contact)
     except (OSError, TypeError, ValueError, KeyError) as error:
         parser.error(str(error))
     print(json.dumps(result, ensure_ascii=False, allow_nan=False))

@@ -338,3 +338,10 @@ E27 灯座固定在桌面且不通电。灯泡竖直朝上，取下后暂放杏�
 - 暂停请求先关闭动作排程，在途回执仍可处理。裁判等待信号另看空爪离开、实测停止、队列空和灯座支撑；恢复旋拧再查最新的啮合与定位。无人接触场景的暂停可在确认停稳、清场后按原任务阶段继续。
 - 正间隙先扣除扫掠与标定误差。离线预抓取和转运允许额外余量设为零，仍拒绝碰撞、接触和关节触界。删除了文档中观察臂固定距扫掠体 10 cm、同色干扰物固定禁入 5 cm、换视角前必须松爪等一刀切的做法。
 - 86 项定向测试通过。本节点限于本地离线流程，近底释放参数及 EX001 实机停稳、清队行为待现场核验。
+
+### 2026-11-28 / Codex / 旋拧与试提接入同一条离线几何检查
+
+- 在 `workspace/02_projects/quanta_sim` 下运行 `python e27_geometry.py setup.json calls.jsonl --index 序号 --plan-contact`。沿用双臂标定、现场工装和扫掠配置。该模式只用 `approach_limits` 的 `min_clearance_m` 和 `min_joint_margin_rad`。
+- `contact_plan` 使用同一帧的 `session_id`、`observation_version`、`socket_id`、`socket_axis`、`flange_to_grasp_m`、`bulb_currently_held`、`exposed_bulb`、`socket_geoms` 和 `contact_pad_geoms`。灯泡包络覆盖螺纹啮合区以外的部分，灯座外壳仍参与扫掠。现场必须按实际灯泡和 G 夹爪测量包络及相对法兰位姿。
+- `phase=turn` 时，`parameters` 填 `turn_rad`、`loosening_direction`、`thread_lead_m` 与 `TurnLimits` 的字段。独立试提用 `phase=trial_lift`，填写 `lift_m`、`max_lift_m`、`max_flange_step_m`。输出分别列出候选绕轴角、轴向位移、关节余量和最小间隙。有 WALL-X 预览时同帧列出模型的预测位移与旋转。也可从已保存的 EX001 同步观测整理一行 `kind=capture`、`index`、`embodiment`、`session_id`、`observation_version`、`state`、`extra_state`，直接跑 Harness 预演。
+- 87 项定向测试通过，新增同帧旋拧与试提、无 WALL-X 预测时仍可预演、灯泡外壳擦碰灯座、旧版本拒绝和离线命令返回值的回归。报告中的 `thread_contact_modeled=false` 表示该报告只验证当前几何模型的轨迹。有无卡牙、夹持滑移、灯座松动或真正脱出，仍需实机反馈。
